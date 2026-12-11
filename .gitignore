@@ -30,3 +30,13 @@
 *.exe
 *.out
 *.app
+
+# Other
+.DS_Store
+*.pt
+.vscode/
+
+# Folders
+build/
+checkpoints/
+runs/
