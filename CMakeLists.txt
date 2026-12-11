@@ -9,6 +9,7 @@ find_package(raylib REQUIRED)
 
 add_library(snake_game
   src/game/game.cpp
+  src/game/map_generator.cpp
 )
 target_include_directories(snake_game PUBLIC include)
 
@@ -16,6 +17,7 @@ add_executable(snake_app
   apps/app/main.cpp
   src/ui/raylib/game_screen.cpp
   src/ui/raylib/menu.cpp
+  src/ui/raylib/settings_screen.cpp
 )
 
 target_include_directories(snake_app PRIVATE src/ui/raylib)

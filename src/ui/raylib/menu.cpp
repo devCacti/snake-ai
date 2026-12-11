@@ -91,12 +91,6 @@ void DrawFooter(const char* prompt) {
 }  // namespace
 
 std::optional<MenuAction> MainMenu::Update() {
-  // Return an action only when the user activates an option; otherwise the
-  // caller keeps displaying the menu.
-  if (IsKeyPressed(KEY_ESCAPE)) {
-    return MenuAction::Exit;
-  }
-
   // Wrap around at either end so keyboard navigation never gets stuck.
   if (IsKeyPressed(KEY_UP)) {
     selected_ = (selected_ + static_cast<int>(kMenuActions.size()) - 1) %
@@ -152,7 +146,7 @@ void MainMenu::Draw() const {
                          static_cast<int>(button.y) + 17, 14, kMuted);
   }
 
-  DrawFooter("UP/DOWN  NAVIGATE     ENTER  SELECT     ESC  EXIT");
+  DrawFooter("UP/DOWN  NAVIGATE     ENTER  SELECT     CHOOSE EXIT TO CLOSE");
 }
 
 // These screens confirm the menu selection. The actual game, AI viewer, and
@@ -163,7 +157,7 @@ void DrawModeScreen(MenuAction action) {
   switch (action) {
     case MenuAction::Play:
       title = "Play Snake";
-      message = "Human gameplay will be connected after the game engine is implemented.";
+      message = "Choose Play Snake from the main menu to configure a game.";
       break;
     case MenuAction::WatchAI:
       title = "Watch AI";
