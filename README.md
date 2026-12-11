@@ -43,6 +43,38 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 - Avoid mixed precision at first, because GTX 16-series cards can produce NaN errors with it.
 - Checkpoints must load on both machines.
 
+## Build and run
+
+Run these commands from the repository root. The current `snake_app` needs
+CMake and raylib; LibTorch will be needed when the AI and training targets are
+implemented.
+
+### macOS
+
+Install raylib if needed with `brew install raylib`, then configure, build, and
+run:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+./build/snake_app
+```
+
+### Windows (PowerShell)
+
+With MSVC and raylib available to CMake:
+
+```powershell
+cmake -S . -B build
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\snake_app.exe
+```
+
+The app opens to the main menu. Choose **Play Snake** to play; the AI viewing
+and training menu entries are not connected yet.
+
 ## Architecture
 
 - **Game:** snake rules, board, obstacles, food. No dependency on LibTorch or raylib.
