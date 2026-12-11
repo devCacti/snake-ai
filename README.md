@@ -5,6 +5,7 @@ A snake AI trainer written from scratch in C++. The snake **learns** to play thr
 ## Goals
 
 - Train on my own machines in a reasonable time.
+- Keep the overall project fast and resource-efficient, including CPU, GPU, and memory use.
 - Fill a 10x10 board consistently.
 - Play on other sizes (20x10, 100x100, and so on) with one model.
 - Handle obstacles, both random and drawn by the user.
@@ -107,6 +108,9 @@ These are starting points, to be tuned by experiment.
 - Saving hand-drawn boards is optional and can be added later.
 - The menu is implemented; its game, AI, and training choices are placeholders
   until those features are connected.
+- The current menu is designed to be lightweight: simple 2D drawing capped at
+  60 FPS, with static text and no per-frame C++ string allocations. It has not
+  been profiled yet, so actual resource use is not measured.
 
 ## Evaluation
 
