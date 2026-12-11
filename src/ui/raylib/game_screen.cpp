@@ -7,6 +7,7 @@
 namespace snake::ui {
 namespace {
 
+// Low-contrast colors keep the board readable while matching the terminal-like UI.
 constexpr Color kBackground{13, 17, 14, 255};
 constexpr Color kFrame{20, 26, 21, 255};
 constexpr Color kGrid{43, 56, 42, 255};
@@ -21,6 +22,8 @@ constexpr Color kBorder{64, 83, 63, 255};
 }  // namespace
 
 std::optional<game::Action> ReadHumanAction(game::Direction heading) {
+  // Resolve held keys to a compass direction; the core/AI action space remains
+  // relative, so translate only after choosing the user's requested direction.
   std::optional<game::Direction> requestedDirection;
   if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W)) {
     requestedDirection = game::Direction::Up;
@@ -42,6 +45,8 @@ std::optional<game::Action> ReadHumanAction(game::Direction heading) {
 }
 
 std::optional<game::Direction> ReadStartDirection() {
+  // Preview starts on a newly pressed arrow only. Enter is intentionally not
+  // accepted, which keeps restart behavior behind the same start gate.
   if (IsKeyPressed(KEY_UP)) {
     return game::Direction::Up;
   }
@@ -62,6 +67,8 @@ void DrawGameScreen(const game::Game& game, bool waitingForStart) {
 
   const game::GameConfig& config = game.config();
   const game::GameState& state = game.state();
+  // Clamp cell size so small boards do not become oversized and large boards
+  // remain visible within the available window area.
   const int cellSize = std::max(
       8, std::min({40, (GetScreenWidth() - 96) / config.width,
                    (GetScreenHeight() - 210) / config.height}));
@@ -88,6 +95,8 @@ void DrawGameScreen(const game::Game& game, bool waitingForStart) {
                      kBorder);
   DrawRectangle(boardX, boardY, boardWidth, boardHeight, Color{17, 23, 18, 255});
 
+  // Render the core's cell classification directly; the UI does not recreate
+  // the game's occupancy, collision, or food-placement rules.
   for (int y = 0; y < config.height; ++y) {
     for (int x = 0; x < config.width; ++x) {
       const game::Position position{x, y};

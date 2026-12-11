@@ -4,6 +4,8 @@
 
 namespace snake::ui {
 
+// Destinations available from the main menu. Play is handled by the app shell;
+// the AI-related entries currently show an informational placeholder.
 enum class MenuAction {
   Play,
   WatchAI,
@@ -20,9 +22,11 @@ class MainMenu {
   void Draw() const;
 
  private:
+  // Current keyboard selection, also updated by mouse hover.
   int selected_ = 0;
 };
 
+// Draw a placeholder information page for an unimplemented menu mode.
 void DrawModeScreen(MenuAction action);
 
 }  // namespace snake::ui

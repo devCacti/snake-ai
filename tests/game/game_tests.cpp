@@ -17,6 +17,7 @@ using snake::game::GameConfig;
 using snake::game::Position;
 using snake::game::Status;
 
+// Keep failures explicit and stop at the first violated game contract.
 void Require(bool condition, const char* message) {
   if (!condition) {
     throw std::runtime_error(message);
@@ -47,6 +48,8 @@ void TestAbsoluteDirectionMapping() {
   }
 }
 
+// A compact, unobstructed board makes movement and growth expectations easy to
+// calculate without coupling these tests to random map generation.
 GameConfig StraightCorridor() {
   GameConfig config;
   config.width = 8;
@@ -58,6 +61,7 @@ GameConfig StraightCorridor() {
 }
 
 void TestStraightMove() {
+  // A non-food move advances both ends of the body and leaves score unchanged.
   Game game(StraightCorridor());
   const auto result = game.step(Action::Straight);
 
@@ -70,6 +74,7 @@ void TestStraightMove() {
 }
 
 void TestFoodGrowthAndEvent() {
+  // Eating must be observable, grow the body, reset starvation, and respawn food.
   GameConfig config = StraightCorridor();
   config.initialFood = Position{4, 2};
   Game game(config);
@@ -86,6 +91,7 @@ void TestFoodGrowthAndEvent() {
 }
 
 void TestWallAndObstacleCollisions() {
+  // Board edges and configured obstacles are distinct terminal events.
   GameConfig wallConfig;
   wallConfig.width = 7;
   wallConfig.height = 6;
@@ -107,6 +113,8 @@ void TestWallAndObstacleCollisions() {
 }
 
 void TestSelfCollisionAndVacatingTail() {
+  // Entering an occupied body cell is fatal, except when that cell is the tail
+  // which vacates on the same non-growing move.
   GameConfig collisionConfig;
   collisionConfig.width = 8;
   collisionConfig.height = 7;
@@ -133,6 +141,8 @@ void TestSelfCollisionAndVacatingTail() {
 }
 
 void TestStarvationAndDeterministicFood() {
+  // Seeded games must stay reproducible, while an enabled starvation limit
+  // should terminate a run once the counter reaches its configured bound.
   GameConfig randomConfig = StraightCorridor();
   randomConfig.initialFood.reset();
   randomConfig.seed = 1234;
@@ -156,6 +166,8 @@ void TestStarvationAndDeterministicFood() {
 }
 
 void TestFullBoardWins() {
+  // A full board and a board whose remaining cells are unreachable are both
+  // completed episodes from the engine's reachable-space perspective.
   GameConfig config;
   config.width = 4;
   config.height = 1;
@@ -182,6 +194,8 @@ void TestFullBoardWins() {
 }
 
 void TestRandomMapGeneration() {
+  // Generated maps must be seed-stable, respect their requested upper density,
+  // preserve the spawn clearance, avoid dead ends, and remain playable.
   const auto obstacles =
       snake::game::generateRandomObstacles(10, 10, 15, 9876);
   const auto repeated =
@@ -228,6 +242,7 @@ void TestRandomMapGeneration() {
 
 int main() {
   try {
+    // Run focused contract checks in a stable order for easy failure diagnosis.
     TestAbsoluteDirectionMapping();
     TestStraightMove();
     TestFoodGrowthAndEvent();
