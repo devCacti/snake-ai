@@ -134,24 +134,33 @@ These are starting points, to be tuned by experiment.
 
 ## Random maps
 
-- New obstacles every training game.
-- Every free cell must be reachable from the start (flood fill check; regenerate if not).
-- Reject or fix boards with dead ends (cells with only one free neighbour).
-- Keep a few clear cells in front of the snake at spawn.
+- The play settings screen generates seeded obstacle maps; training can reuse
+  the same generator when that mode is implemented.
+- Keep free cells connected and reject layouts with dead ends (fewer than two
+  free neighbours).
+- Keep a clear area around the spawn point.
+- The generator treats the chosen density as a target and may place fewer
+  obstacles to preserve a valid map.
 - Each map comes from a seed. Use the project's own random number code, because C++ standard distributions can differ between platforms.
 - The same seed, size, density and generator version rebuild the same board.
-- Log seeds so failures can be replayed.
+- Training runs should log seeds so failures can be replayed.
 
 ## Graphical app
 
 - Opens with a menu to choose human play, watch an AI model, train, or exit.
 - Starts and controls the available modes from one application.
-- Human play is available on a 10x10 board using the arrow keys or WASD for
-  absolute directions. Direct reversal is blocked because it would collide
-  with the snake.
+- Choosing human play opens settings for board width/height (8-40), obstacles,
+  target obstacle density (0-30%), and game speed (3-20 steps/second).
+- The board and snake are previewed before play. Press an arrow key to start;
+  Enter does not start the game. The starting arrow also sets the initial turn.
+- After a run ends, Enter returns to the paused preview; an arrow key is still
+  required to begin the next run.
+- Esc returns from preview to settings and from settings to the main menu.
+  Choose **Exit** from the main menu to close the app.
+- During play, the arrow keys or WASD control absolute directions. Direct
+  reversal is blocked because it would collide with the snake.
 - Loads and reloads checkpoints.
-- Pick the board size.
-- Generate a random map, or draw and edit obstacles with the mouse.
+- Hand-drawn map editing is planned.
 - Watch the snake play at an adjustable speed.
 - Saving hand-drawn boards is optional and can be added later.
 - AI viewing and training are still placeholders until those features are
@@ -245,8 +254,8 @@ not need to link raylib unnecessarily.
 - [ ] Environment setup and device test on both machines
 - [ ] Git repository
 - [x] Game engine and tests
-- [ ] Map generator
-- [x] Graphical menu and initial human-play mode
+- [x] Seeded random map generator
+- [x] Menu, game settings, preview, and initial human-play mode
 - [ ] Parallel environments and observations
 - [ ] PPO trainer
 - [ ] Fill 10x10

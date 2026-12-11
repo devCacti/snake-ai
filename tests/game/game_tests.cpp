@@ -1,6 +1,8 @@
 #include "snake/game/game.hpp"
+#include "snake/game/map_generator.hpp"
 
 #include <array>
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
@@ -179,6 +181,49 @@ void TestFullBoardWins() {
           "Reachable free-cell count should exclude isolated cells");
 }
 
+void TestRandomMapGeneration() {
+  const auto obstacles =
+      snake::game::generateRandomObstacles(10, 10, 15, 9876);
+  const auto repeated =
+      snake::game::generateRandomObstacles(10, 10, 15, 9876);
+  Require(obstacles == repeated, "Map generation should be reproducible by seed");
+  Require(!obstacles.empty() && obstacles.size() <= 15,
+          "Map should respect the requested obstacle density");
+
+  std::array<bool, 100> blocked{};
+  for (const Position obstacle : obstacles) {
+    blocked[static_cast<std::size_t>(obstacle.y * 10 + obstacle.x)] = true;
+    Require(std::abs(obstacle.x - 5) + std::abs(obstacle.y - 5) > 3,
+            "Map should keep the snake spawn area clear");
+  }
+
+  for (int y = 0; y < 10; ++y) {
+    for (int x = 0; x < 10; ++x) {
+      if (blocked[static_cast<std::size_t>(y * 10 + x)]) {
+        continue;
+      }
+      int openNeighbors = 0;
+      constexpr int dx[4]{0, 1, 0, -1};
+      constexpr int dy[4]{-1, 0, 1, 0};
+      for (int i = 0; i < 4; ++i) {
+        const int nx = x + dx[i];
+        const int ny = y + dy[i];
+        if (nx >= 0 && ny >= 0 && nx < 10 && ny < 10 &&
+            !blocked[static_cast<std::size_t>(ny * 10 + nx)]) {
+          ++openNeighbors;
+        }
+      }
+      Require(openNeighbors >= 2, "Map should not create dead-end cells");
+    }
+  }
+
+  GameConfig config;
+  config.obstacles = obstacles;
+  Game game(config);
+  Require(game.state().status == Status::Running,
+          "Generated map should be playable from the default spawn");
+}
+
 }  // namespace
 
 int main() {
@@ -190,6 +235,7 @@ int main() {
     TestSelfCollisionAndVacatingTail();
     TestStarvationAndDeterministicFood();
     TestFullBoardWins();
+    TestRandomMapGeneration();
   } catch (const std::exception& error) {
     std::cerr << "Game test failed: " << error.what() << '\n';
     return 1;

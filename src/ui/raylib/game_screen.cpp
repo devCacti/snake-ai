@@ -41,7 +41,23 @@ std::optional<game::Action> ReadHumanAction(game::Direction heading) {
       .value_or(game::Action::Straight);
 }
 
-void DrawGameScreen(const game::Game& game) {
+std::optional<game::Direction> ReadStartDirection() {
+  if (IsKeyPressed(KEY_UP)) {
+    return game::Direction::Up;
+  }
+  if (IsKeyPressed(KEY_RIGHT)) {
+    return game::Direction::Right;
+  }
+  if (IsKeyPressed(KEY_DOWN)) {
+    return game::Direction::Down;
+  }
+  if (IsKeyPressed(KEY_LEFT)) {
+    return game::Direction::Left;
+  }
+  return std::nullopt;
+}
+
+void DrawGameScreen(const game::Game& game, bool waitingForStart) {
   DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), kBackground);
 
   const game::GameConfig& config = game.config();
@@ -54,9 +70,17 @@ void DrawGameScreen(const game::Game& game) {
   const int boardX = (GetScreenWidth() - boardWidth) / 2;
   const int boardY = (GetScreenHeight() - boardHeight) / 2 + 8;
 
-  DrawText("SNAKE-AI // HUMAN PLAY", 32, 24, 20, kHead);
-  DrawText(TextFormat("SCORE %d    LENGTH %d    STEPS %d",
-                      state.score, static_cast<int>(state.snake.size()), state.steps),
+  DrawText(waitingForStart ? "SNAKE-AI // BOARD PREVIEW"
+                           : "SNAKE-AI // HUMAN PLAY",
+           32, 24, 20, kHead);
+  const int totalCells = config.width * config.height;
+  const int obstaclePercent =
+      totalCells == 0 ? 0
+                      : static_cast<int>(config.obstacles.size() * 100U) /
+                            totalCells;
+  DrawText(TextFormat("BOARD %dx%d  OBSTACLES %d%%  SCORE %d  LENGTH %d",
+                      config.width, config.height, obstaclePercent, state.score,
+                      static_cast<int>(state.snake.size())),
            32, 56, 16, kMuted);
 
   DrawRectangle(boardX - 8, boardY - 8, boardWidth + 16, boardHeight + 16, kFrame);
@@ -99,14 +123,18 @@ void DrawGameScreen(const game::Game& game) {
     DrawLine(boardX, lineY, boardX + boardWidth, lineY, kGrid);
   }
 
-  if (state.status == game::Status::Running) {
-    DrawText("ARROWS / WASD MOVE   REVERSE LOCKED   ESC MENU", 32,
+  if (waitingForStart) {
+    DrawText("PRESS AN ARROW TO START   REVERSE LOCKED   ESC SETTINGS", 32,
+             GetScreenHeight() - 36, 14, kFood);
+  } else if (state.status == game::Status::Running) {
+    DrawText("ARROWS / WASD MOVE   REVERSE LOCKED   ESC SETTINGS", 32,
              GetScreenHeight() - 36, 14, kMuted);
   } else {
     const char* result =
         state.status == game::Status::Won ? "NO REACHABLE SPACE LEFT" : "GAME OVER";
     DrawText(result, 32, GetScreenHeight() - 54, 20, kFood);
-    DrawText("ENTER RESTART   ESC MENU", 32, GetScreenHeight() - 30, 14, kMuted);
+    DrawText("ENTER PREVIEW RESTART   ESC SETTINGS", 32,
+             GetScreenHeight() - 30, 14, kMuted);
   }
 }
 
