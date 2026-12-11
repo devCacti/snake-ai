@@ -403,6 +403,7 @@ struct RunPaths {
   fs::path checkpointDirectory;
   fs::path metricsFile;
   fs::path episodesFile;
+  std::string runId;
 };
 
 std::string Timestamp() {
@@ -437,7 +438,53 @@ RunPaths CreateRunPaths(const TrainingConfig& config) {
   fs::create_directories(runDirectory);
   fs::create_directories(checkpointDirectory);
   return {modelRoot, runDirectory, checkpointDirectory,
-          runDirectory / "metrics.csv", runDirectory / "episodes.csv"};
+          runDirectory / "metrics.csv", runDirectory / "episodes.csv",
+          runId};
+}
+
+std::string TimestampUtc() {
+  const auto now = std::chrono::system_clock::now();
+  const std::time_t time = std::chrono::system_clock::to_time_t(now);
+  std::tm utc{};
+#if defined(_WIN32)
+  gmtime_s(&utc, &time);
+#else
+  gmtime_r(&time, &utc);
+#endif
+  std::ostringstream result;
+  result << std::put_time(&utc, "%Y-%m-%dT%H:%M:%SZ");
+  return result.str();
+}
+
+void WriteModelMetadata(const fs::path& path, const TrainingConfig& config,
+                        const std::string& deviceName,
+                        const std::string& runId) {
+  std::ofstream output(path);
+  if (!output) {
+    throw std::runtime_error("Could not create model metadata");
+  }
+  output << "display_name=" << config.modelName << '\n'
+         << "model_name=" << config.modelName << '\n'
+         << "run_id=" << runId << '\n'
+         << "created_at_utc=" << TimestampUtc() << '\n'
+         << "device=" << deviceName << '\n'
+         << "seed=" << config.seed << '\n'
+         << "board_width=" << config.boardWidth << '\n'
+         << "board_height=" << config.boardHeight << '\n'
+         << "obstacle_density_percent=" << config.obstacleDensityPercent
+         << '\n'
+         << "initial_snake_length=" << config.initialSnakeLength << '\n'
+         << "maximum_initial_snake_length="
+         << config.maximumInitialSnakeLength << '\n'
+         << "curriculum_enabled=" << config.curriculumEnabled << '\n'
+         << "convolution_width=" << config.convolutionWidth << '\n'
+         << "hidden_size=" << config.hiddenSize << '\n'
+         << "metadata_version=1\n"
+         << "model_version=1\n"
+         << "observation_version=1\n";
+  if (!output) {
+    throw std::runtime_error("Could not write model metadata");
+  }
 }
 
 void WriteMetadata(const fs::path& path, const TrainingConfig& config,
@@ -869,6 +916,85 @@ EvaluationResult Evaluate(ActorCritic& model, const TrainingConfig& config,
 
 }  // namespace
 
+struct CheckpointPolicy::Impl {
+  Impl(const fs::path& checkpoint, Device requestedDevice)
+      : choice(ChooseDevice(requestedDevice)) {
+    if (!fs::is_regular_file(checkpoint)) {
+      throw std::runtime_error("Checkpoint file does not exist: " +
+                               checkpoint.string());
+    }
+
+    torch::serialize::InputArchive archive;
+    archive.load_from(checkpoint.string(), torch::Device(torch::kCPU));
+    torch::Tensor modelVersion;
+    torch::Tensor observationVersion;
+    torch::Tensor convolutionWidth;
+    torch::Tensor hiddenSize;
+    torch::Tensor savedIteration;
+    archive.read("model_version", modelVersion);
+    archive.read("observation_version", observationVersion);
+    archive.read("convolution_width", convolutionWidth);
+    archive.read("hidden_size", hiddenSize);
+    archive.read("iteration", savedIteration);
+    if (modelVersion.item<std::int64_t>() != 1 ||
+        observationVersion.item<std::int64_t>() != 1) {
+      throw std::runtime_error(
+          "Checkpoint uses an unsupported model or observation version");
+    }
+    const std::int64_t convolutionWidthValue =
+        convolutionWidth.item<std::int64_t>();
+    const std::int64_t hiddenSizeValue = hiddenSize.item<std::int64_t>();
+    if (convolutionWidthValue < 8 || convolutionWidthValue > 128 ||
+        convolutionWidthValue % 2 != 0 || hiddenSizeValue < 16 ||
+        hiddenSizeValue > 1024) {
+      throw std::runtime_error("Checkpoint contains invalid network sizes");
+    }
+    const std::int64_t savedIterationValue =
+        savedIteration.item<std::int64_t>();
+    if (savedIterationValue < 0) {
+      throw std::runtime_error("Checkpoint contains an invalid iteration");
+    }
+
+    model = ActorCritic(static_cast<int>(convolutionWidthValue),
+                        static_cast<int>(hiddenSizeValue));
+    model->to(choice.device);
+    torch::serialize::InputArchive modelArchive;
+    archive.read("model", modelArchive);
+    model->load(modelArchive);
+    model->eval();
+    savedIterationNumber = static_cast<std::uint64_t>(savedIterationValue);
+  }
+
+  game::Action action(const game::Game& game) {
+    std::vector<snake::env::Observation> observations;
+    observations.push_back(snake::env::observe(game));
+    TrainingRng rng(1);
+    return SelectActions(model, observations, choice.device, rng, true)
+        .actions.front();
+  }
+
+  ActorCritic model{nullptr};
+  DeviceChoice choice;
+  std::uint64_t savedIterationNumber = 0;
+};
+
+CheckpointPolicy::CheckpointPolicy(const std::filesystem::path& checkpoint,
+                                   Device device)
+    : impl_(std::make_unique<Impl>(checkpoint, device)) {}
+
+CheckpointPolicy::~CheckpointPolicy() = default;
+CheckpointPolicy::CheckpointPolicy(CheckpointPolicy&&) noexcept = default;
+CheckpointPolicy& CheckpointPolicy::operator=(CheckpointPolicy&&) noexcept =
+    default;
+
+game::Action CheckpointPolicy::action(const game::Game& game) {
+  return impl_->action(game);
+}
+
+std::uint64_t CheckpointPolicy::iteration() const noexcept {
+  return impl_->savedIterationNumber;
+}
+
 void validate(const TrainingConfig& config) {
   if (config.modelName.empty() || config.modelName.size() > 64) {
     throw std::invalid_argument("Model folder name must contain 1 to 64 characters");
@@ -1012,12 +1138,15 @@ struct TrainingSession::Impl {
 
     RunPaths paths = CreateRunPaths(config);
     WriteMetadata(paths.runDirectory / "config.txt", config, device.name);
+    WriteModelMetadata(paths.checkpointDirectory / "model.info", config,
+                       device.name, paths.runId);
     WriteMetricsHeader(paths.metricsFile);
     WriteEpisodesHeader(paths.episodesFile);
     std::ofstream episodeLog(paths.episodesFile, std::ios::app);
     if (!episodeLog) {
       throw std::runtime_error("Could not open the episode log");
     }
+    updateProgress([&](Progress& value) { value.runId = paths.runId; });
 
     ResumeState resume;
     if (config.resumeLatest) {

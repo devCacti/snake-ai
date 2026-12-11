@@ -29,6 +29,8 @@ class TrainingSettingsScreen {
 enum class TrainingProgressAction {
   None,
   Back,
+  WatchBest,
+  WatchLatest,
 };
 
 class TrainingProgressScreen {

@@ -74,8 +74,8 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 The app opens to the main menu. **Play Snake** opens the human-game settings;
-**Train AI** opens training configuration and progress. AI viewing remains a
-placeholder.
+**Watch AI** browses saved model runs, watches best/latest checkpoints, and
+opens run statistics; **Train AI** opens training configuration and progress.
 
 ## Architecture
 
@@ -188,7 +188,8 @@ evaluation rather than by training reward alone.
   checkpoint cadence are editable and initialized to recommended defaults.
   Store each run under `checkpoints/<model-name>/<run-id>/` and its metrics
   under `runs/<model-name>/<run-id>/`; reject unsafe names and avoid silently
-  overwriting an existing run.
+  overwriting an existing run. Selecting a setting shows a short explanation
+  in the help strip at the bottom of the screen.
 - Save `latest` periodically and retain the best held-out checkpoint. Include
   model/observation versions, PPO and curriculum settings, optimizer state,
   progress counters, and RNG state so interrupted training can resume. Per-
@@ -197,6 +198,16 @@ evaluation rather than by training reward alone.
   boundary. Write checkpoints atomically
   and load tensors through a portable device path so CUDA/MPS/CPU runs can
   exchange models.
+- Each checkpoint run folder contains `model.info` with its display name,
+  creation time, device, model shape, and training-board settings. The Watch AI
+  browser lists runs and exposes their best and latest saved checkpoints.
+- The training progress screen can open either saved checkpoint in a separate
+  CPU inference viewer without sharing the live training model. Return to the
+  progress screen to continue monitoring training.
+- The Watch AI **Training Stats** tab plots score, win rate, fill share,
+  reward, throughput, and learning rate from `metrics.csv`; it also summarizes
+  episode outcomes from `episodes.csv`. Large metric histories are downsampled
+  for display while episode aggregates are streamed across the full log.
 
 ## Random maps
 
@@ -230,12 +241,13 @@ evaluation rather than by training reward alone.
   Choose **Exit** from the main menu to close the app.
 - During play, the arrow keys or WASD control absolute directions. Direct
   reversal is blocked because it would collide with the snake.
-- Loads and reloads checkpoints.
+- Watch AI browses checkpoint runs and can play best/latest checkpoints at an
+  adjustable speed; the viewer supports replay and pause.
+- Training statistics are graphed from the run's CSV logs instead of exposing a
+  spreadsheet-style CSV table.
 - Hand-drawn map editing is planned.
-- Watch the snake play at an adjustable speed.
 - Saving hand-drawn boards is optional and can be added later.
-- AI viewing remains a placeholder. Training uses the headless PPO workflow
-  and the progress screen.
+- Training uses the headless PPO workflow and the progress screen.
 - The current menu is designed to be lightweight: simple 2D drawing capped at
   60 FPS, with static text and no per-frame C++ string allocations. It has not
   been profiled yet, so actual resource use is not measured.

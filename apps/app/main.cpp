@@ -1,14 +1,19 @@
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <string>
+#include <utility>
 
+#include "ai_game_screen.hpp"
 #include "game_screen.hpp"
 #include "menu.hpp"
 #include "settings_screen.hpp"
 #include "training_screen.hpp"
+#include "watch_screen.hpp"
 
 #include "snake/game/game.hpp"
 #include "snake/game/map_generator.hpp"
+#include "snake/training/run_catalog.hpp"
 #include "snake/training/training.hpp"
 #include "raylib.h"
 
@@ -24,6 +29,8 @@ int main() {
   snake::ui::SettingsScreen settingsScreen;
   snake::ui::TrainingSettingsScreen trainingSettingsScreen;
   snake::ui::TrainingProgressScreen trainingProgressScreen;
+  snake::ui::WatchScreen watchScreen;
+  snake::ui::AiGameScreen aiGameScreen;
   snake::training::TrainingConfig trainingConfig;
   snake::training::TrainingSession trainingSession;
   std::string trainingSetupError;
@@ -40,6 +47,8 @@ int main() {
     ModeInfo,
     TrainingSettings,
     TrainingProgress,
+    WatchAI,
+    AiGame,
   };
   // One app loop owns navigation and switches which screen is drawn/updated.
   Screen screen = Screen::Menu;
@@ -54,6 +63,50 @@ int main() {
   std::uint64_t nextMapSeed = 1;
   // A single transition key must be released before its destination accepts input.
   bool waitForInputRelease = false;
+  Screen viewerReturnScreen = Screen::Menu;
+  std::string trainingTestError;
+
+  const auto openTrainingCheckpoint =
+      [&](snake::training::CheckpointKind checkpoint) {
+        try {
+          const snake::training::Progress progress = trainingSession.progress();
+          const auto runs = snake::training::discoverModelRuns();
+          const auto selectedRun = std::find_if(
+              runs.begin(), runs.end(), [&](const auto& run) {
+                return run.modelName == trainingConfig.modelName &&
+                       run.runId == progress.runId;
+              });
+          if (selectedRun == runs.end()) {
+            throw std::runtime_error(
+                "The active training run has not saved a checkpoint yet.");
+          }
+          snake::training::ModelRunInfo testRun = *selectedRun;
+          if (trainingConfig.curriculumEnabled) {
+            if (progress.curriculumStage == 0) {
+              testRun.boardWidth = std::max(8, trainingConfig.boardWidth - 2);
+              testRun.boardHeight = std::max(8, trainingConfig.boardHeight - 2);
+              testRun.obstacleDensityPercent = 0;
+              testRun.maximumInitialSnakeLength =
+                  trainingConfig.initialSnakeLength;
+            } else if (progress.curriculumStage == 1) {
+              testRun.obstacleDensityPercent = 0;
+              testRun.maximumInitialSnakeLength =
+                  trainingConfig.initialSnakeLength;
+            } else if (progress.curriculumStage == 2) {
+              testRun.obstacleDensityPercent =
+                  trainingConfig.obstacleDensityPercent;
+              testRun.maximumInitialSnakeLength =
+                  trainingConfig.initialSnakeLength;
+            }
+          }
+          if (aiGameScreen.start(testRun, checkpoint, trainingTestError)) {
+            viewerReturnScreen = Screen::TrainingProgress;
+            screen = Screen::AiGame;
+          }
+        } catch (const std::exception& error) {
+          trainingTestError = error.what();
+        }
+      };
 
   const auto prepareReplayPreview = [&]() {
     // Reuse the current settings and obstacles, but create a fresh seeded run.
@@ -102,7 +155,7 @@ int main() {
           IsKeyDown(KEY_BACKSPACE);
       const bool trainingKeyDown =
           IsKeyDown(KEY_TAB) || IsKeyDown(KEY_F5) || IsKeyDown(KEY_P) ||
-          IsKeyDown(KEY_S);
+          IsKeyDown(KEY_S) || IsKeyDown(KEY_B) || IsKeyDown(KEY_L);
       if (!navigationKeyDown && !trainingKeyDown) {
         waitForInputRelease = false;
       }
@@ -117,6 +170,8 @@ int main() {
           }
           if (*action == snake::ui::MenuAction::Play) {
             screen = Screen::Settings;
+          } else if (*action == snake::ui::MenuAction::WatchAI) {
+            screen = Screen::WatchAI;
           } else if (*action == snake::ui::MenuAction::Train) {
             trainingSetupError.clear();
             screen = Screen::TrainingSettings;
@@ -151,10 +206,35 @@ int main() {
           screen = Screen::Menu;
         }
       } else if (screen == Screen::TrainingProgress) {
-        if (trainingProgressScreen.Update(trainingSession) ==
-            snake::ui::TrainingProgressAction::Back) {
+        const auto action = trainingProgressScreen.Update(trainingSession);
+        if (action == snake::ui::TrainingProgressAction::Back) {
           trainingSession.join();
           screen = Screen::Menu;
+        } else if (action == snake::ui::TrainingProgressAction::WatchBest) {
+          trainingTestError.clear();
+          openTrainingCheckpoint(snake::training::CheckpointKind::Best);
+        } else if (action ==
+                   snake::ui::TrainingProgressAction::WatchLatest) {
+          trainingTestError.clear();
+          openTrainingCheckpoint(snake::training::CheckpointKind::Latest);
+        }
+      } else if (screen == Screen::WatchAI) {
+        const snake::ui::WatchScreenAction action = watchScreen.Update();
+        if (action.kind == snake::ui::WatchScreenActionKind::Back) {
+          screen = Screen::Menu;
+        } else if (action.kind ==
+                   snake::ui::WatchScreenActionKind::WatchCheckpoint) {
+          std::string error;
+          if (aiGameScreen.start(action.run, action.checkpoint, error)) {
+            viewerReturnScreen = Screen::WatchAI;
+            screen = Screen::AiGame;
+          } else {
+            watchScreen.setError(std::move(error));
+          }
+        }
+      } else if (screen == Screen::AiGame) {
+        if (aiGameScreen.Update() == snake::ui::AiGameAction::Back) {
+          screen = viewerReturnScreen;
         }
       } else if (screen == Screen::Preview) {
         if (IsKeyPressed(KEY_ESCAPE)) {
@@ -215,7 +295,15 @@ int main() {
     } else if (screen == Screen::TrainingSettings) {
       trainingSettingsScreen.Draw(trainingConfig, trainingSetupError);
     } else if (screen == Screen::TrainingProgress) {
-      trainingProgressScreen.Draw(trainingConfig, trainingSession.progress());
+      auto progress = trainingSession.progress();
+      if (progress.error.empty() && !trainingTestError.empty()) {
+        progress.error = trainingTestError;
+      }
+      trainingProgressScreen.Draw(trainingConfig, progress);
+    } else if (screen == Screen::WatchAI) {
+      watchScreen.Draw();
+    } else if (screen == Screen::AiGame) {
+      aiGameScreen.Draw();
     } else if (screen == Screen::Preview) {
       snake::ui::DrawGameScreen(game, true);
     } else if (screen == Screen::HumanGame) {

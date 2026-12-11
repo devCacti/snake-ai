@@ -26,7 +26,7 @@ constexpr std::array<MenuAction, 4> kMenuActions{
 
 constexpr std::array<const char*, 4> kMenuHints{
     "MANUAL GAMEPLAY",
-    "LOAD A CHECKPOINT",
+    "BROWSE CHECKPOINTS & STATS",
     "START PPO TRAINING",
     "CLOSE APPLICATION",
 };
@@ -154,8 +154,7 @@ void MainMenu::Draw() const {
   DrawFooter("UP/DOWN  NAVIGATE     ENTER  SELECT     CHOOSE EXIT TO CLOSE");
 }
 
-// These screens confirm the menu selection. The actual game, AI viewer, and
-// training flow are not connected yet.
+// Keep a fallback information screen for menu actions without a destination.
 void DrawModeScreen(MenuAction action) {
   const char* title = "";
   const char* message = "";
@@ -166,7 +165,7 @@ void DrawModeScreen(MenuAction action) {
       break;
     case MenuAction::WatchAI:
       title = "Watch AI";
-      message = "AI inference and checkpoint loading are not implemented yet.";
+      message = "Browse saved runs, inspect training statistics, and watch a model.";
       break;
     case MenuAction::Train:
       title = "Train AI";

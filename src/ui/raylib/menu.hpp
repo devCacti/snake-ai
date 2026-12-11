@@ -4,8 +4,7 @@
 
 namespace snake::ui {
 
-// Destinations available from the main menu. Play is handled by the app shell;
-// the AI-related entries currently show an informational placeholder.
+// Destinations available from the main menu.
 enum class MenuAction {
   Play,
   WatchAI,

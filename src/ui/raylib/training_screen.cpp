@@ -12,7 +12,7 @@
 namespace snake::ui {
 namespace {
 
-constexpr int kVisibleRows = 10;
+constexpr int kVisibleRows = 8;
 constexpr int kPageCount = 4;
 constexpr int kRunSettingsCount = 18;
 constexpr int kPpoSettingsCount = 14;
@@ -55,6 +55,44 @@ constexpr std::array<const char*, kPpoSettingsCount> kPpoLabels{
     "FOOD REWARD",
     "LOSS PENALTY",
     "WIN BONUS",
+};
+
+constexpr std::array<const char*, kRunSettingsCount> kRunDescriptions{
+    "Groups this training run's checkpoints and CSV logs under one model name.",
+    "Continues from the latest saved checkpoint, including optimizer state.",
+    "Selects CPU, CUDA, or Apple MPS for neural-network operations.",
+    "Independent game environments collected together in one PPO rollout.",
+    "CPU threads used by LibTorch; more threads can also increase contention.",
+    "Steps collected per environment before each PPO update.",
+    "Total PPO updates. The learning-rate schedule decays over this duration.",
+    "Training board width; curriculum may begin on a smaller board.",
+    "Training board height; curriculum may begin on a smaller board.",
+    "Obstacle density used in the obstacle curriculum stage; zero disables it.",
+    "Shortest starting snake length used by the final curriculum stage.",
+    "Longest randomized starting length used by the final curriculum stage.",
+    "Gradually introduces board size, obstacles, then longer starting snakes.",
+    "Win rate required in two consecutive evaluations to advance a stage.",
+    "Run a fixed-seed evaluation after this many PPO updates.",
+    "Number of fixed-seed games in each evaluation; larger is more stable.",
+    "Save a resumable checkpoint after this many PPO updates.",
+    "Reproducible seed for map generation, training randomness, and run logs.",
+};
+
+constexpr std::array<const char*, kPpoSettingsCount> kPpoDescriptions{
+    "Channels in the three convolution layers that encode local board geometry.",
+    "Width of the shared layer feeding the policy and value output heads.",
+    "How many shuffled passes PPO makes over each collected rollout.",
+    "Transitions per optimizer step; smaller batches mean more optimizer steps.",
+    "Optimizer step size; overly large values can destabilize policy updates.",
+    "Reward discount: higher values give more weight to distant outcomes.",
+    "GAE bias/variance tradeoff for estimating advantages.",
+    "PPO policy-ratio clipping range; limits each update's policy change.",
+    "Encourages action diversity; too much can prevent the policy settling.",
+    "Relative weight of value prediction error in the combined PPO loss.",
+    "Caps gradient magnitude to reduce unstable parameter updates.",
+    "Reward added for each apple eaten.",
+    "Terminal penalty for a loss; must be negative.",
+    "Extra terminal reward for winning by eating the final free cell.",
 };
 
 struct SettingRef {
@@ -126,6 +164,12 @@ Rectangle ValueButton(int visibleIndex, bool increase) {
   const float x =
       increase ? row.x + row.width - 46.0F : row.x + row.width - 84.0F;
   return {x, row.y + 3.0F, 30.0F, 28.0F};
+}
+
+Rectangle ProgressTestButton(int index) {
+  const Rectangle panel = Panel();
+  return {panel.x + 34.0F + static_cast<float>(index) * 194.0F,
+          panel.y + panel.height - 108.0F, 184.0F, 32.0F};
 }
 
 void DrawRightText(const char* text, int right, int y, int fontSize, Color color) {
@@ -479,6 +523,12 @@ std::string SettingValue(const snake::training::TrainingConfig& config,
                      : RunValue(config, setting.index);
 }
 
+const char* SettingDescription(SettingRef setting) {
+  return setting.ppo
+             ? kPpoDescriptions[static_cast<std::size_t>(setting.index)]
+             : kRunDescriptions[static_cast<std::size_t>(setting.index)];
+}
+
 void AdjustSetting(snake::training::TrainingConfig& config, SettingRef setting,
                    int direction) {
   if (setting.ppo) {
@@ -724,14 +774,20 @@ void TrainingSettingsScreen::Draw(
              static_cast<int>(plus.y) + 5, 17, kPhosphor);
   }
 
+  const SettingRef selectedSetting = SettingAt(page_, selected_);
+  DrawText("SETTING HELP", static_cast<int>(panel.x) + 26,
+           static_cast<int>(panel.y + panel.height) - 154, 11, kAmber);
+  DrawText(SettingDescription(selectedSetting),
+           static_cast<int>(panel.x) + 26,
+           static_cast<int>(panel.y + panel.height) - 137, 12, kText);
   if (error.empty()) {
     const char* path = TextFormat("OUTPUT: checkpoints/%s/<run-id>/",
                                   config.modelName.c_str());
     DrawText(path, static_cast<int>(panel.x) + 26,
-             static_cast<int>(panel.y + panel.height) - 100, 13, kMuted);
+             static_cast<int>(panel.y + panel.height) - 113, 12, kMuted);
   } else {
     DrawText(error.c_str(), static_cast<int>(panel.x) + 26,
-             static_cast<int>(panel.y + panel.height) - 100, 13, kError);
+             static_cast<int>(panel.y + panel.height) - 113, 12, kError);
   }
 
   const Rectangle startButton{panel.x + 24.0F, panel.y + panel.height - 70.0F,
@@ -767,6 +823,21 @@ TrainingProgressAction TrainingProgressScreen::Update(
   }
   if (IsKeyPressed(KEY_P) && session.isActive()) {
     session.setPaused(progress.state != snake::training::State::Paused);
+  }
+  if (IsKeyPressed(KEY_B)) {
+    return TrainingProgressAction::WatchBest;
+  }
+  if (IsKeyPressed(KEY_L)) {
+    return TrainingProgressAction::WatchLatest;
+  }
+  const Vector2 mouse = GetMousePosition();
+  for (int index = 0; index < 2; ++index) {
+    if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT) ||
+        !CheckCollisionPointRec(mouse, ProgressTestButton(index))) {
+      continue;
+    }
+    return index == 0 ? TrainingProgressAction::WatchBest
+                      : TrainingProgressAction::WatchLatest;
   }
   if ((IsKeyPressed(KEY_S) || IsKeyPressed(KEY_ESCAPE)) &&
       session.isActive()) {
@@ -863,12 +934,20 @@ void TrainingProgressScreen::Draw(
 
   if (!progress.error.empty()) {
     DrawText(progress.error.c_str(), static_cast<int>(panel.x) + 34,
-             static_cast<int>(panel.y + panel.height) - 86, 13, kError);
+             static_cast<int>(panel.y + panel.height) - 66, 12, kError);
   }
   const bool active = progress.state == snake::training::State::Starting ||
                       progress.state == snake::training::State::Running ||
                       progress.state == snake::training::State::Paused ||
                       progress.state == snake::training::State::Stopping;
+  for (int index = 0; index < 2; ++index) {
+    const Rectangle button = ProgressTestButton(index);
+    DrawRectangleRec(button, kRow);
+    DrawRectangleLinesEx(button, 1.0F, kBorder);
+    DrawText(index == 0 ? "TEST BEST  [B]" : "TEST LATEST  [L]",
+             static_cast<int>(button.x) + 12,
+             static_cast<int>(button.y) + 9, 13, kPhosphor);
+  }
   DrawText(active ? "P PAUSE/RESUME   S OR ESC STOP AFTER CHECKPOINT"
                   : "ESC / BACKSPACE RETURN TO MENU",
            static_cast<int>(panel.x) + 34,

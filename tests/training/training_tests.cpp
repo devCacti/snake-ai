@@ -1,7 +1,11 @@
+#include "snake/game/game.hpp"
+#include "snake/training/run_catalog.hpp"
 #include "snake/training/training.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -83,6 +87,57 @@ void TestTrainingAndResume() {
             "One rollout should report its iteration and environment steps");
     Require(fs::exists(fs::path("checkpoints") / config.modelName / "latest.txt"),
             "Training should publish a resumable checkpoint pointer");
+    const auto modelRuns = snake::training::discoverModelRuns(
+        fs::path("checkpoints"), fs::path("runs"));
+    Require(modelRuns.size() == 1 &&
+                modelRuns.front().displayName == config.modelName &&
+                !modelRuns.front().trainedAtUtc.empty(),
+            "Training should publish discoverable run metadata");
+    Require(modelRuns.front().bestIteration == 1 &&
+                modelRuns.front().latestIteration == 1,
+            "The run catalog should resolve best and latest checkpoints");
+
+    const auto analytics =
+        snake::training::loadRunAnalytics(modelRuns.front());
+    Require(analytics.metricRows == 1 && analytics.totalEpisodes > 0,
+            "Run analytics should read metric and episode CSV records");
+
+    snake::training::CheckpointPolicy policy(
+        modelRuns.front().latestCheckpoint, snake::training::Device::CPU);
+    snake::game::Game watchedGame(snake::game::GameConfig{});
+    const snake::game::Action selectedAction = policy.action(watchedGame);
+    const auto safeActions = watchedGame.safeActions();
+    Require(policy.iteration() == 1 &&
+                safeActions[static_cast<std::size_t>(selectedAction)],
+            "A loaded checkpoint should infer a legal action for a game");
+
+    const std::string legacyRunId = "20240101-120000-seed7";
+    const fs::path legacyCheckpointDirectory =
+        fs::path("checkpoints") / "legacy-model" / legacyRunId;
+    const fs::path legacyRunDirectory =
+        fs::path("runs") / "legacy-model" / legacyRunId;
+    fs::create_directories(legacyCheckpointDirectory);
+    fs::create_directories(legacyRunDirectory);
+    std::ofstream(legacyCheckpointDirectory / "checkpoint-4.pt").put('\n');
+    std::ofstream(legacyCheckpointDirectory / "best.txt")
+        << "checkpoint-4.pt\n";
+    std::ofstream(legacyCheckpointDirectory / "latest.txt")
+        << "checkpoint-4.pt\n";
+    std::ofstream(legacyRunDirectory / "config.txt")
+        << "model_name=legacy-model\n"
+        << "device=CPU\n"
+        << "board_width=12\n"
+        << "board_height=9\n";
+    const auto runsWithLegacy =
+        snake::training::discoverModelRuns(fs::path("checkpoints"),
+                                           fs::path("runs"));
+    const auto legacyRun = std::find_if(
+        runsWithLegacy.begin(), runsWithLegacy.end(),
+        [](const auto& run) { return run.modelName == "legacy-model"; });
+    Require(legacyRun != runsWithLegacy.end() &&
+                legacyRun->trainedAtUtc == "2024-01-01T12:00:00Z" &&
+                legacyRun->boardWidth == 12,
+            "The model browser should discover runs created before model.info");
 
     config.totalIterations = 2;
     config.resumeLatest = true;

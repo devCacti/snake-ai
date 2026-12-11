@@ -62,7 +62,9 @@ std::optional<game::Direction> ReadStartDirection() {
   return std::nullopt;
 }
 
-void DrawGameScreen(const game::Game& game, bool waitingForStart) {
+void DrawGameScreen(const game::Game& game, bool waitingForStart,
+                    const char* title, const char* runningPrompt,
+                    const char* terminalPrompt, const char* wonMessage) {
   DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), kBackground);
 
   const game::GameConfig& config = game.config();
@@ -78,7 +80,7 @@ void DrawGameScreen(const game::Game& game, bool waitingForStart) {
   const int boardY = (GetScreenHeight() - boardHeight) / 2 + 8;
 
   DrawText(waitingForStart ? "SNAKE-AI // BOARD PREVIEW"
-                           : "SNAKE-AI // HUMAN PLAY",
+                           : TextFormat("SNAKE-AI // %s", title),
            32, 24, 20, kHead);
   const int totalCells = config.width * config.height;
   const int obstaclePercent =
@@ -136,14 +138,12 @@ void DrawGameScreen(const game::Game& game, bool waitingForStart) {
     DrawText("PRESS AN ARROW TO START   REVERSE LOCKED   ESC SETTINGS", 32,
              GetScreenHeight() - 36, 14, kFood);
   } else if (state.status == game::Status::Running) {
-    DrawText("ARROWS / WASD MOVE   REVERSE LOCKED   ESC SETTINGS", 32,
-             GetScreenHeight() - 36, 14, kMuted);
+    DrawText(runningPrompt, 32, GetScreenHeight() - 36, 14, kMuted);
   } else {
     const char* result =
-        state.status == game::Status::Won ? "NO REACHABLE SPACE LEFT" : "GAME OVER";
+        state.status == game::Status::Won ? wonMessage : "GAME OVER";
     DrawText(result, 32, GetScreenHeight() - 54, 20, kFood);
-    DrawText("ENTER PREVIEW RESTART   ESC SETTINGS", 32,
-             GetScreenHeight() - 30, 14, kMuted);
+    DrawText(terminalPrompt, 32, GetScreenHeight() - 30, 14, kMuted);
   }
 }
 

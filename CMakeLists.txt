@@ -38,6 +38,7 @@ target_link_libraries(snake_env PUBLIC snake_game)
 # LibTorch is isolated to the trainer so game/environment tests stay lightweight.
 add_library(snake_training
   src/training/training.cpp
+  src/training/run_catalog.cpp
 )
 target_include_directories(snake_training
   PUBLIC include
@@ -54,6 +55,8 @@ add_executable(snake_app
   src/ui/raylib/menu.cpp
   src/ui/raylib/settings_screen.cpp
   src/ui/raylib/training_screen.cpp
+  src/ui/raylib/watch_screen.cpp
+  src/ui/raylib/ai_game_screen.cpp
 )
 
 target_include_directories(snake_app PRIVATE src/ui/raylib)

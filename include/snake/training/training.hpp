@@ -2,8 +2,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
+
+namespace snake::game {
+class Game;
+enum class Action : std::uint8_t;
+}  // namespace snake::game
 
 namespace snake::training {
 
@@ -68,6 +74,7 @@ struct Progress {
   std::string message;
   std::string error;
   std::string deviceName;
+  std::string runId;
   std::uint64_t iteration = 0;
   std::uint64_t environmentSteps = 0;
   std::uint64_t completedEpisodes = 0;
@@ -99,6 +106,26 @@ class TrainingSession {
   Progress progress() const;
   bool isActive() const;
   void join();
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+class CheckpointPolicy {
+ public:
+  explicit CheckpointPolicy(
+      const std::filesystem::path& checkpoint,
+      Device device = Device::CPU);
+  ~CheckpointPolicy();
+
+  CheckpointPolicy(const CheckpointPolicy&) = delete;
+  CheckpointPolicy& operator=(const CheckpointPolicy&) = delete;
+  CheckpointPolicy(CheckpointPolicy&&) noexcept;
+  CheckpointPolicy& operator=(CheckpointPolicy&&) noexcept;
+
+  game::Action action(const game::Game& game);
+  std::uint64_t iteration() const noexcept;
 
  private:
   struct Impl;
