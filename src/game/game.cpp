@@ -8,9 +8,13 @@
 namespace snake::game {
 namespace {
 
+// A cell not present in the free-cell lookup uses this sentinel value.
 constexpr std::size_t kNotFree = std::numeric_limits<std::size_t>::max();
+
+// SplitMix64 advances by this fixed increment before mixing each random value.
 constexpr std::uint64_t kRandomIncrement = 0x9e3779b97f4a7c15ULL;
 
+// Convert a cardinal heading to the one-cell offset used to move the head.
 Position DirectionVector(Direction direction) {
   switch (direction) {
     case Direction::Up:
@@ -25,6 +29,8 @@ Position DirectionVector(Direction direction) {
   throw std::invalid_argument("Invalid snake direction");
 }
 
+// The enum values are clockwise, so adding one turns right and adding three
+// (modulo four) turns left.
 Direction Turn(Direction direction, Action action) {
   switch (action) {
     case Action::TurnLeft:
@@ -37,6 +43,7 @@ Direction Turn(Direction direction, Action action) {
   throw std::invalid_argument("Invalid snake action");
 }
 
+// Used to validate custom snake layouts, which must be connected cell by cell.
 int ManhattanDistance(Position a, Position b) {
   const int dx = a.x - b.x;
   const int dy = a.y - b.y;
@@ -56,6 +63,7 @@ std::optional<Action> actionForDirection(Direction heading,
   if (heading == requested) {
     return Action::Straight;
   }
+  // Direction order is clockwise: the next ordinal is right; the previous is left.
   if (target == (current + 1U) % 4U) {
     return Action::TurnRight;
   }
@@ -67,6 +75,7 @@ std::optional<Action> actionForDirection(Direction heading,
 
 Game::Game(GameConfig config)
     : config_(std::move(config)), randomState_(config_.seed) {
+  // Validate scalar settings before allocating board-sized storage.
   if (config_.width <= 0 || config_.height <= 0) {
     throw std::invalid_argument("Board dimensions must be positive");
   }
@@ -84,6 +93,8 @@ Game::Game(GameConfig config)
   }
   const std::size_t cellCount = width * height;
 
+  // Pre-size every board mask and flood-fill workspace once. step() can then
+  // update occupancy without repeatedly allocating these buffers.
   obstacleCells_.assign(cellCount, 0);
   snakeCells_.assign(cellCount, 0);
   freeCellIndices_.assign(cellCount, kNotFree);
@@ -91,6 +102,7 @@ Game::Game(GameConfig config)
   floodFillQueue_.reserve(cellCount);
   reachableFreeCells_.reserve(cellCount);
 
+  // Store obstacles in a flat mask so later collision checks are O(1).
   for (const Position obstacle : config_.obstacles) {
     if (!isInside(obstacle)) {
       throw std::invalid_argument("Obstacle is outside the board");
@@ -105,6 +117,8 @@ Game::Game(GameConfig config)
   DirectionVector(config_.initialDirection);
   state_.direction = config_.initialDirection;
 
+  // If no custom body is supplied, place it in the center, extending opposite
+  // its heading so the initial direction agrees with the head-to-neck vector.
   std::vector<Position> initialSnake = config_.initialSnake;
   if (initialSnake.empty()) {
     const Position direction = DirectionVector(config_.initialDirection);
@@ -119,6 +133,8 @@ Game::Game(GameConfig config)
   if (initialSnake.empty()) {
     throw std::invalid_argument("The initial snake cannot be empty");
   }
+  // Reject malformed bodies up front rather than allowing invalid simulation
+  // state to leak into observations or training data.
   for (std::size_t index = 0; index < initialSnake.size(); ++index) {
     const Position segment = initialSnake[index];
     if (!isInside(segment)) {
@@ -146,6 +162,8 @@ Game::Game(GameConfig config)
   }
   state_.snake.assign(initialSnake.begin(), initialSnake.end());
 
+  // The free-cell vector includes the food cell. Its reverse index allows
+  // swap-and-pop removal when the snake enters a cell.
   freeCells_.reserve(cellCount);
   for (int y = 0; y < config_.height; ++y) {
     for (int x = 0; x < config_.width; ++x) {
@@ -168,10 +186,12 @@ Game::Game(GameConfig config)
       throw std::invalid_argument("Initial food must be reachable from the snake");
     }
   } else {
+    // Generate initial food only in the currently reachable area. A board
+    // without an initial food location is invalid, not a completed game.
     collectReachableFreeCells();
     if (!spawnFood()) {
-      state_.status = Status::Won;
-      state_.endReason = Event::Won;
+      throw std::invalid_argument(
+          "The initial snake must have a reachable empty cell for food");
     }
   }
 }
@@ -181,12 +201,15 @@ StepResult Game::step(Action action) {
     return {Event::AlreadyFinished, false, true};
   }
 
+  // Apply the chosen turn before testing the next cell, and count even a fatal
+  // action as a step so episode data reflects the attempted transition.
   const Direction nextDirection = Turn(state_.direction, action);
   const Position destination = nextHead(nextDirection);
   const bool ateFood = state_.food.has_value() && destination == *state_.food;
   state_.direction = nextDirection;
   ++state_.steps;
 
+  // Collision branches share the same terminal-state bookkeeping.
   const auto endAsLoss = [this, ateFood](Event event) {
     if (!ateFood) {
       ++state_.stepsSinceFood;
@@ -204,12 +227,15 @@ StepResult Game::step(Action action) {
   }
 
   const Position tail = state_.snake.back();
+  // Entering the tail is safe only when it moves away on this same step.
   const bool movingIntoVacatingTail = !ateFood && destination == tail;
   if (snakeCells_[indexOf(destination)] != 0 && !movingIntoVacatingTail) {
     return endAsLoss(Event::HitSnake);
   }
 
   if (ateFood) {
+    // Growing keeps the old tail in place, removes the eaten cell from the
+    // free pool, and then chooses the next food from reachable empty cells.
     removeFreeCell(destination);
     state_.snake.push_front(destination);
     snakeCells_[indexOf(destination)] = 1;
@@ -218,20 +244,26 @@ StepResult Game::step(Action action) {
     state_.food.reset();
 
     collectReachableFreeCells();
-    if (reachableFreeCells_.empty()) {
+    if (freeCells_.empty()) {
       state_.status = Status::Won;
       state_.endReason = Event::Won;
       return {Event::Won, true, true};
     }
+    if (reachableFreeCells_.empty()) {
+      state_.status = Status::Lost;
+      state_.endReason = Event::Trapped;
+      return {Event::Trapped, true, true};
+    }
     if (!spawnFood()) {
-      state_.status = Status::Won;
-      state_.endReason = Event::Won;
-      return {Event::Won, true, true};
+      throw std::logic_error(
+          "Reachable free cells disappeared before food placement");
     }
     return {Event::AteFood, true, false};
   }
 
   ++state_.stepsSinceFood;
+  // A normal move vacates the tail; the special tail-entry case keeps cell
+  // occupancy unchanged while the deque rotates.
   if (!movingIntoVacatingTail) {
     removeFreeCell(destination);
     addFreeCell(tail);
@@ -241,11 +273,13 @@ StepResult Game::step(Action action) {
   state_.snake.push_front(destination);
   snakeCells_[indexOf(destination)] = 1;
 
+  // Recompute reachability after movement to detect traps and update the
+  // AI observation without allocating a new flood-fill workspace.
   collectReachableFreeCells();
   if (reachableFreeCells_.empty()) {
-    state_.status = Status::Won;
-    state_.endReason = Event::Won;
-    return {Event::Won, false, true};
+    state_.status = Status::Lost;
+    state_.endReason = Event::Trapped;
+    return {Event::Trapped, false, true};
   }
 
   if (config_.starvationLimit > 0 &&
@@ -258,6 +292,7 @@ StepResult Game::step(Action action) {
 }
 
 std::array<bool, 3> Game::safeActions() const {
+  // Keep this ordering aligned with Action's public values and the AI mask.
   constexpr std::array<Action, 3> actions{
       Action::TurnLeft,
       Action::Straight,
@@ -286,6 +321,8 @@ const GameState& Game::state() const noexcept {
 }
 
 CellType Game::cellAt(Position position) const noexcept {
+  // Check static blockers before dynamic contents; out-of-board coordinates
+  // are represented as walls for straightforward grid observations.
   if (!isInside(position)) {
     return CellType::Wall;
   }
@@ -338,6 +375,8 @@ bool Game::wouldCollide(Position position, bool growing) const noexcept {
 }
 
 void Game::collectReachableFreeCells() {
+  // Advance a visit stamp instead of clearing the full visited mask. On the
+  // extremely rare wraparound, clear it once and restart at stamp one.
   if (visitGeneration_ == std::numeric_limits<std::uint32_t>::max()) {
     std::fill(visitedCells_.begin(), visitedCells_.end(), 0);
     visitGeneration_ = 1;
@@ -345,6 +384,8 @@ void Game::collectReachableFreeCells() {
     ++visitGeneration_;
   }
 
+  // Breadth-first search treats the head as the start and all other snake
+  // segments plus obstacles as blocked. Reused vectors avoid per-step churn.
   floodFillQueue_.clear();
   reachableFreeCells_.clear();
   const std::size_t headIndex = indexOf(state_.snake.front());
@@ -385,6 +426,7 @@ void Game::addFreeCell(Position position) {
   if (freeCellIndices_[cellIndex] != kNotFree) {
     throw std::logic_error("Cell is already marked free");
   }
+  // Record the vector slot so removal can swap with the last element in O(1).
   freeCellIndices_[cellIndex] = freeCells_.size();
   freeCells_.push_back(cellIndex);
 }
@@ -396,6 +438,8 @@ void Game::removeFreeCell(Position position) {
     throw std::logic_error("Cell is not marked free");
   }
 
+  // Swap-and-pop keeps removal constant-time; the moved cell's reverse index
+  // must be updated before the removed cell is marked unavailable.
   const std::size_t lastCellIndex = freeCells_.back();
   freeCells_[freeIndex] = lastCellIndex;
   freeCellIndices_[lastCellIndex] = freeIndex;
@@ -407,6 +451,7 @@ bool Game::spawnFood() {
   if (reachableFreeCells_.empty()) {
     return false;
   }
+  // reachableFreeCells_ contains board indices from the latest flood fill.
   const std::size_t reachableIndex = randomIndex(reachableFreeCells_.size());
   const std::size_t cellIndex = reachableFreeCells_[reachableIndex];
   const int x = static_cast<int>(cellIndex % static_cast<std::size_t>(config_.width));
@@ -416,6 +461,8 @@ bool Game::spawnFood() {
 }
 
 std::uint64_t Game::nextRandom() {
+  // SplitMix64 is specified with fixed-width integer operations, making seeded
+  // food placement reproducible without platform-specific distributions.
   std::uint64_t value = (randomState_ += kRandomIncrement);
   value = (value ^ (value >> 30U)) * 0xbf58476d1ce4e5b9ULL;
   value = (value ^ (value >> 27U)) * 0x94d049bb133111ebULL;
@@ -427,6 +474,7 @@ std::size_t Game::randomIndex(std::size_t upperBound) {
     throw std::invalid_argument("Cannot select from an empty range");
   }
 
+  // Rejection sampling avoids modulo bias while retaining deterministic output.
   const auto bound = static_cast<std::uint64_t>(upperBound);
   const std::uint64_t threshold = (0U - bound) % bound;
   std::uint64_t value = 0;

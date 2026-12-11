@@ -8,8 +8,8 @@
 namespace snake::ui {
 namespace {
 
-// Labels and actions use the same index: clicking or activating a label returns
-// the action at that index.
+// These arrays are parallel: each visible label and hint must stay at the same
+// index as the action it activates.
 constexpr std::array<const char*, 4> kMenuLabels{
     "Play Snake",
     "Watch AI",
@@ -26,11 +26,12 @@ constexpr std::array<MenuAction, 4> kMenuActions{
 
 constexpr std::array<const char*, 4> kMenuHints{
     "MANUAL GAMEPLAY",
-    "LOAD A CHECKPOINT",
+    "BROWSE CHECKPOINTS & STATS",
     "START PPO TRAINING",
     "CLOSE APPLICATION",
 };
 
+// Muted greens and amber maintain the terminal-inspired palette across screens.
 constexpr Color kBackground{13, 17, 14, 255};
 constexpr Color kFrame{20, 26, 21, 255};
 constexpr Color kRow{25, 33, 26, 255};
@@ -51,6 +52,8 @@ void DrawRightAlignedText(const char* text, int right, int y, int fontSize,
 }
 
 Rectangle MainPanel() {
+  // Cap the panel size on large windows while preserving a margin on smaller
+  // ones; centering keeps the layout balanced when the window is resized.
   const float width = std::min(760.0F, static_cast<float>(GetScreenWidth()) - 64.0F);
   const float height = std::min(560.0F, static_cast<float>(GetScreenHeight()) - 48.0F);
   return {(static_cast<float>(GetScreenWidth()) - width) / 2.0F,
@@ -60,6 +63,7 @@ Rectangle MainPanel() {
 Rectangle MenuButton(int index) {
   const Rectangle panel = MainPanel();
   const float x = panel.x + 30.0F;
+  // A fixed row pitch keeps the four choices evenly spaced inside the frame.
   const float y = panel.y + 142.0F + static_cast<float>(index) * 60.0F;
   return {x, y, panel.width - 60.0F, 50.0F};
 }
@@ -91,7 +95,7 @@ void DrawFooter(const char* prompt) {
 }  // namespace
 
 std::optional<MenuAction> MainMenu::Update() {
-  // Wrap around at either end so keyboard navigation never gets stuck.
+  // Wrap selection at either end so keyboard navigation never gets stuck.
   if (IsKeyPressed(KEY_UP)) {
     selected_ = (selected_ + static_cast<int>(kMenuActions.size()) - 1) %
                 static_cast<int>(kMenuActions.size());
@@ -100,7 +104,7 @@ std::optional<MenuAction> MainMenu::Update() {
     selected_ = (selected_ + 1) % static_cast<int>(kMenuActions.size());
   }
 
-  // Hovering selects a button, and clicking it activates that selection.
+  // Hovering moves keyboard selection too; a click activates the hovered row.
   const Vector2 mouse = GetMousePosition();
   for (std::size_t index = 0; index < kMenuActions.size(); ++index) {
     if (!CheckCollisionPointRec(mouse, MenuButton(static_cast<int>(index)))) {
@@ -128,6 +132,7 @@ void MainMenu::Draw() const {
   DrawTextAt("SELECT A MODE", static_cast<int>(panel.x) + 30,
              static_cast<int>(panel.y) + 82, 16, kAmber);
 
+  // Use the same selection state for keyboard focus and the mouse hover effect.
   const Vector2 mouse = GetMousePosition();
   for (std::size_t index = 0; index < kMenuLabels.size(); ++index) {
     const Rectangle button = MenuButton(static_cast<int>(index));
@@ -149,8 +154,7 @@ void MainMenu::Draw() const {
   DrawFooter("UP/DOWN  NAVIGATE     ENTER  SELECT     CHOOSE EXIT TO CLOSE");
 }
 
-// These screens confirm the menu selection. The actual game, AI viewer, and
-// training flow are not connected yet.
+// Keep a fallback information screen for menu actions without a destination.
 void DrawModeScreen(MenuAction action) {
   const char* title = "";
   const char* message = "";
@@ -161,7 +165,7 @@ void DrawModeScreen(MenuAction action) {
       break;
     case MenuAction::WatchAI:
       title = "Watch AI";
-      message = "AI inference and checkpoint loading are not implemented yet.";
+      message = "Browse saved runs, inspect training statistics, and watch a model.";
       break;
     case MenuAction::Train:
       title = "Train AI";

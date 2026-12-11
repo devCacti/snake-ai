@@ -8,11 +8,13 @@
 namespace snake::ui {
 namespace {
 
+// Row indices are shared by drawing, keyboard navigation, and mouse hit tests.
 constexpr int kSettingCount = 5;
 constexpr int kPreviewRow = 5;
 constexpr int kBackRow = 6;
 constexpr int kRowCount = 7;
 
+// Match the menu and game screen's subdued terminal palette.
 constexpr Color kBackground{13, 17, 14, 255};
 constexpr Color kFrame{20, 26, 21, 255};
 constexpr Color kRow{25, 33, 26, 255};
@@ -32,6 +34,8 @@ constexpr std::array<const char*, kSettingCount> kLabels{
 };
 
 Rectangle Panel() {
+  // Keep the frame centered and capped to the window so it scales without
+  // stretching controls across very large displays.
   const float width = std::min(760.0F, static_cast<float>(GetScreenWidth()) - 64.0F);
   const float height = std::min(560.0F, static_cast<float>(GetScreenHeight()) - 48.0F);
   return {(static_cast<float>(GetScreenWidth()) - width) / 2.0F,
@@ -40,12 +44,14 @@ Rectangle Panel() {
 
 Rectangle Row(int index) {
   const Rectangle panel = Panel();
+  // All settings rows use the same height and vertical spacing.
   return {panel.x + 28.0F, panel.y + 104.0F + static_cast<float>(index) * 54.0F,
           panel.width - 56.0F, 44.0F};
 }
 
 Rectangle ValueButton(int index, bool increase) {
   const Rectangle row = Row(index);
+  // Place decrement/increment controls at the right edge of a value row.
   const float x = increase ? row.x + row.width - 54.0F : row.x + row.width - 98.0F;
   return {x, row.y + 7.0F, 34.0F, 30.0F};
 }
@@ -55,6 +61,8 @@ void DrawRightText(const char* text, int right, int y, int fontSize, Color color
 }
 
 void Adjust(PlaySettings& settings, int row, int direction) {
+  // direction is -1 or +1 from keyboard arrows or the matching mouse button.
+  // Clamp values here so every input path obeys the same settings limits.
   switch (row) {
     case 0:
       settings.width = std::clamp(settings.width + direction, 8, 40);
@@ -86,6 +94,8 @@ void DrawSettingsValue(const PlaySettings& settings, int row) {
   }
 
   const char* value = "";
+  // TextFormat uses raylib's temporary formatting buffer; DrawText consumes it
+  // immediately, so this avoids allocating a new std::string every frame.
   switch (row) {
     case 0:
       value = TextFormat("%d CELLS", settings.width);
@@ -119,6 +129,8 @@ void DrawSettingsValue(const PlaySettings& settings, int row) {
 }  // namespace
 
 SettingsAction SettingsScreen::Update(PlaySettings& settings) {
+  // Escape is a navigation command here; the app shell consumes the key until
+  // release before forwarding input to the newly selected screen.
   if (IsKeyPressed(KEY_ESCAPE)) {
     return SettingsAction::Back;
   }
@@ -129,6 +141,8 @@ SettingsAction SettingsScreen::Update(PlaySettings& settings) {
   if (IsKeyPressed(KEY_DOWN)) {
     selected_ = (selected_ + 1) % kRowCount;
   }
+  // Left/right adjust the selected value; on the obstacle row they set its
+  // toggle explicitly so repeated presses remain predictable.
   if (IsKeyPressed(KEY_LEFT)) {
     if (selected_ == 2) {
       settings.obstaclesEnabled = false;
@@ -153,6 +167,8 @@ SettingsAction SettingsScreen::Update(PlaySettings& settings) {
     }
   }
 
+  // Mouse hover selects a row; clicking a value's +/- control adjusts it,
+  // while clicking Preview or Back requests navigation.
   const Vector2 mouse = GetMousePosition();
   for (int row = 0; row < kRowCount; ++row) {
     const Rectangle bounds = Row(row);
@@ -197,6 +213,8 @@ void SettingsScreen::Draw(const PlaySettings& settings) const {
            static_cast<int>(panel.x + panel.width) - 20,
            static_cast<int>(panel.y) + 56, kBorder);
 
+  // Hover and keyboard selection share one highlight, keeping focus visible
+  // whichever input method the user chooses.
   const Vector2 mouse = GetMousePosition();
   for (int row = 0; row < kRowCount; ++row) {
     const Rectangle bounds = Row(row);

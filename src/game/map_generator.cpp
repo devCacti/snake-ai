@@ -10,11 +10,14 @@
 namespace snake::game {
 namespace {
 
+// Map generation has its own local PRNG state so seed-to-layout behavior is
+// reproducible and does not depend on standard-library distributions.
 class MapRandom {
  public:
   explicit MapRandom(std::uint64_t seed) : state_(seed) {}
 
   std::uint64_t next() {
+    // SplitMix64's fixed-width mixing steps produce a deterministic stream.
     std::uint64_t value = (state_ += 0x9e3779b97f4a7c15ULL);
     value = (value ^ (value >> 30U)) * 0xbf58476d1ce4e5b9ULL;
     value = (value ^ (value >> 27U)) * 0x94d049bb133111ebULL;
@@ -22,6 +25,7 @@ class MapRandom {
   }
 
   std::size_t below(std::size_t bound) {
+    // Rejection sampling gives each candidate index equal probability.
     const auto unsignedBound = static_cast<std::uint64_t>(bound);
     const std::uint64_t threshold = (0U - unsignedBound) % unsignedBound;
     std::uint64_t value = 0;
@@ -35,6 +39,7 @@ class MapRandom {
   std::uint64_t state_;
 };
 
+// Flatten (x, y) into the same row-major layout used by the game engine.
 std::size_t CellIndex(int x, int y, int width) {
   return static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
          static_cast<std::size_t>(x);
@@ -44,6 +49,8 @@ bool IsValidLayout(int width, int height,
                    const std::vector<std::uint8_t>& blocked,
                    std::vector<std::uint8_t>& visited,
                    std::vector<std::size_t>& queue) {
+  // First reject dead ends: every open cell must retain at least two open
+  // neighbours, including corners which naturally have two.
   const std::size_t cellCount = blocked.size();
   std::size_t openCount = 0;
   std::size_t startIndex = cellCount;
@@ -84,6 +91,8 @@ bool IsValidLayout(int width, int height,
     return false;
   }
 
+  // Then flood-fill from one open cell and require every other open cell to be
+  // connected to it. The caller reuses these buffers across candidates.
   std::fill(visited.begin(), visited.end(), 0);
   queue.clear();
   queue.push_back(startIndex);
@@ -115,6 +124,8 @@ bool IsValidLayout(int width, int height,
 std::vector<Position> generateRandomObstacles(int width, int height,
                                               int densityPercent,
                                               std::uint64_t seed) {
+  // Reject unsupported dimensions/densities instead of silently clamping
+  // invalid requests from callers other than the settings UI.
   if (width < 3 || height < 3) {
     throw std::invalid_argument("Random maps must be at least 3 by 3");
   }
@@ -130,6 +141,8 @@ std::vector<Position> generateRandomObstacles(int width, int height,
     return {};
   }
 
+  // Leave a Manhattan-radius clearance around the default center spawn so the
+  // snake body and its initial forward path remain unobstructed.
   const int spawnX = width / 2;
   const int spawnY = height / 2;
   constexpr int kSpawnClearance = 3;
@@ -146,6 +159,8 @@ std::vector<Position> generateRandomObstacles(int width, int height,
     }
   }
 
+  // Work buffers are allocated once and reused while candidate layouts are
+  // tested, avoiding a flood-fill allocation for every attempted obstacle.
   std::vector<std::uint8_t> blocked(cellCount, 0);
   std::vector<std::uint8_t> visited(cellCount, 0);
   std::vector<std::size_t> queue;
@@ -154,6 +169,9 @@ std::vector<Position> generateRandomObstacles(int width, int height,
   std::vector<Position> best;
   MapRandom random(seed);
 
+  // Each attempt tries a different deterministic candidate order. If the
+  // requested density cannot satisfy the map constraints, return the largest
+  // valid layout found rather than producing an unsafe board.
   constexpr int kMaxAttempts = 12;
   for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
     order = candidates;
@@ -164,6 +182,8 @@ std::vector<Position> generateRandomObstacles(int width, int height,
     std::fill(blocked.begin(), blocked.end(), 0);
     std::vector<Position> accepted;
     accepted.reserve(targetCount);
+    // Greedily keep an obstacle only when the complete resulting layout is
+    // still connected and free of dead ends.
     for (const Position candidate : order) {
       if (accepted.size() >= targetCount) {
         break;

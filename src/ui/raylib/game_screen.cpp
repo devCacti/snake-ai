@@ -7,6 +7,7 @@
 namespace snake::ui {
 namespace {
 
+// Low-contrast colors keep the board readable while matching the terminal-like UI.
 constexpr Color kBackground{13, 17, 14, 255};
 constexpr Color kFrame{20, 26, 21, 255};
 constexpr Color kGrid{43, 56, 42, 255};
@@ -21,6 +22,8 @@ constexpr Color kBorder{64, 83, 63, 255};
 }  // namespace
 
 std::optional<game::Action> ReadHumanAction(game::Direction heading) {
+  // Resolve held keys to a compass direction; the core/AI action space remains
+  // relative, so translate only after choosing the user's requested direction.
   std::optional<game::Direction> requestedDirection;
   if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W)) {
     requestedDirection = game::Direction::Up;
@@ -42,6 +45,8 @@ std::optional<game::Action> ReadHumanAction(game::Direction heading) {
 }
 
 std::optional<game::Direction> ReadStartDirection() {
+  // Preview starts on a newly pressed arrow only. Enter is intentionally not
+  // accepted, which keeps restart behavior behind the same start gate.
   if (IsKeyPressed(KEY_UP)) {
     return game::Direction::Up;
   }
@@ -57,11 +62,15 @@ std::optional<game::Direction> ReadStartDirection() {
   return std::nullopt;
 }
 
-void DrawGameScreen(const game::Game& game, bool waitingForStart) {
+void DrawGameScreen(const game::Game& game, bool waitingForStart,
+                    const char* title, const char* runningPrompt,
+                    const char* terminalPrompt, const char* wonMessage) {
   DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), kBackground);
 
   const game::GameConfig& config = game.config();
   const game::GameState& state = game.state();
+  // Clamp cell size so small boards do not become oversized and large boards
+  // remain visible within the available window area.
   const int cellSize = std::max(
       8, std::min({40, (GetScreenWidth() - 96) / config.width,
                    (GetScreenHeight() - 210) / config.height}));
@@ -71,7 +80,7 @@ void DrawGameScreen(const game::Game& game, bool waitingForStart) {
   const int boardY = (GetScreenHeight() - boardHeight) / 2 + 8;
 
   DrawText(waitingForStart ? "SNAKE-AI // BOARD PREVIEW"
-                           : "SNAKE-AI // HUMAN PLAY",
+                           : TextFormat("SNAKE-AI // %s", title),
            32, 24, 20, kHead);
   const int totalCells = config.width * config.height;
   const int obstaclePercent =
@@ -88,6 +97,8 @@ void DrawGameScreen(const game::Game& game, bool waitingForStart) {
                      kBorder);
   DrawRectangle(boardX, boardY, boardWidth, boardHeight, Color{17, 23, 18, 255});
 
+  // Render the core's cell classification directly; the UI does not recreate
+  // the game's occupancy, collision, or food-placement rules.
   for (int y = 0; y < config.height; ++y) {
     for (int x = 0; x < config.width; ++x) {
       const game::Position position{x, y};
@@ -127,14 +138,12 @@ void DrawGameScreen(const game::Game& game, bool waitingForStart) {
     DrawText("PRESS AN ARROW TO START   REVERSE LOCKED   ESC SETTINGS", 32,
              GetScreenHeight() - 36, 14, kFood);
   } else if (state.status == game::Status::Running) {
-    DrawText("ARROWS / WASD MOVE   REVERSE LOCKED   ESC SETTINGS", 32,
-             GetScreenHeight() - 36, 14, kMuted);
+    DrawText(runningPrompt, 32, GetScreenHeight() - 36, 14, kMuted);
   } else {
     const char* result =
-        state.status == game::Status::Won ? "NO REACHABLE SPACE LEFT" : "GAME OVER";
+        state.status == game::Status::Won ? wonMessage : "GAME OVER";
     DrawText(result, 32, GetScreenHeight() - 54, 20, kFood);
-    DrawText("ENTER PREVIEW RESTART   ESC SETTINGS", 32,
-             GetScreenHeight() - 30, 14, kMuted);
+    DrawText(terminalPrompt, 32, GetScreenHeight() - 30, 14, kMuted);
   }
 }
 
