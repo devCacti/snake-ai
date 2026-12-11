@@ -34,6 +34,7 @@
 # Other
 .DS_Store
 *.pt
+.vscode/
 
 # Folders
 build/

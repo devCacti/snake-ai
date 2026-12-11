@@ -25,7 +25,7 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 | Machine learning | LibTorch (PyTorch C++ API) |
 | Build | CMake (3.22+), Ninja |
 | Editor | VS Code with C/C++ and CMake Tools |
-| Viewer graphics | raylib |
+| Graphical UI | raylib (retro terminal-inspired) |
 | Version control | Git, private GitHub repository |
 
 ## Machines
@@ -35,8 +35,8 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 | M5 MacBook Air | MPS (Metal) | Coding and short test runs. No fan, so long runs will likely throttle. |
 | Desktop, GTX 1660 (assumed Windows) | CUDA | Long training runs. |
 
-- Windows needs MSVC (Visual Studio Build Tools), not MinGW, plus an NVIDIA driver and the CUDA Toolkit matching the LibTorch build.
-- macOS needs the Xcode command line tools, CMake, Ninja and libomp.
+- Windows needs MSVC (Visual Studio Build Tools), not MinGW, plus an NVIDIA driver and the CUDA Toolkit matching the LibTorch build. Install raylib with its CMake package discoverable by CMake.
+- macOS needs the Xcode command line tools, CMake, Ninja, raylib, and libomp. Install raylib with `brew install raylib`.
 - LibTorch lives outside the repository: `~/libtorch` (Mac), `C:\libtorch` (Windows).
 - Use Release builds.
 - Avoid mixed precision at first, because GTX 16-series cards can produce NaN errors with it.
@@ -47,8 +47,10 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 - **Game:** snake rules, board, obstacles, food. No dependency on LibTorch or raylib.
 - **Environments:** thousands of games stepped in parallel across CPU cores, building observations.
 - **AI:** network and PPO, running on the GPU.
-- **Trainer:** headless program.
-- **Viewer:** separate program that loads saved models.
+- **Training:** a non-rendering training workflow started from the graphical
+  app's menu.
+- **Graphical app:** one application with a menu for human play, AI viewing, or
+  training.
 
 ## Game rules
 
@@ -79,7 +81,8 @@ These are starting points, to be tuned by experiment.
 - Start on small boards without obstacles.
 - Then mix board sizes and increase obstacle density, up to about 15%.
 - Sometimes spawn the snake already long, to practise endgames.
-- Training runs silently and never renders.
+- Training environments run without rendering; the graphical app can show
+  training progress.
 - Print every few seconds, and write to CSV: games played, steps per second, average score, best score, share of reachable cells filled.
 - Save checkpoints regularly, including optimiser state, so a run can resume on either machine.
 
@@ -93,14 +96,17 @@ These are starting points, to be tuned by experiment.
 - The same seed, size, density and generator version rebuild the same board.
 - Log seeds so failures can be replayed.
 
-## Viewer
+## Graphical app
 
-- Runs separately from training, even while training is in progress.
+- Opens with a menu to choose human play, watch an AI model, train, or exit.
+- Starts and controls the available modes from one application.
 - Loads and reloads checkpoints.
 - Pick the board size.
 - Generate a random map, or draw and edit obstacles with the mouse.
 - Watch the snake play at an adjustable speed.
 - Saving hand-drawn boards is optional and can be added later.
+- The menu is implemented; its game, AI, and training choices are placeholders
+  until those features are connected.
 
 ## Evaluation
 
@@ -108,28 +114,79 @@ These are starting points, to be tuned by experiment.
 - Compare models on that same list.
 - Report average and best fill share, and win rate.
 
-## File structure
+## Project structure
+
+This is the intended layout as the project grows. Add folders when their code is
+needed; the layout describes responsibilities, not files that already exist.
 
 ```
 snake-ai/
 ├── CMakeLists.txt
-├── .gitignore
-├── README.md
+├── cmake/
+├── include/
+│   └── snake/
+│       ├── game/
+│       ├── application/
+│       ├── ai/
+│       └── env/
 ├── src/
-│   ├── game/          # rules, board, map generator
-│   ├── env/           # parallel games and observations
-│   ├── ai/            # network and PPO
-│   ├── train/
-│   │   └── main.cpp   # headless trainer
-│   └── viewer/
-│       └── main.cpp   # raylib window
-├── tests/             # game rule checks
-├── checkpoints/       # saved models (ignored by Git)
-├── runs/              # CSV logs (ignored by Git)
-└── build/             # compiler output (ignored by Git)
+│   ├── game/
+│   ├── application/
+│   ├── ai/
+│   ├── env/
+│   ├── training/
+│   └── ui/
+│       └── raylib/
+├── apps/
+│   └── app/
+│       └── main.cpp
+├── tests/
+│   ├── game/
+│   ├── application/
+│   └── env/
+├── maps/
+├── checkpoints/
+├── runs/
+└── build/
 ```
 
-`.gitignore` contains: `build/`, `.DS_Store`, `checkpoints/`, `runs/`, `*.pt`. Models move between machines by cloud drive or USB.
+### Source folders
+
+- `include/snake/` contains headers that form the interfaces between parts of
+  the program. Keep implementation-only headers beside their `.cpp` files in
+  `src/`.
+- `src/game/` implements the board, snake, food, obstacles, game rules, and
+  reproducible map generation. It must not depend on raylib or LibTorch.
+- `src/application/` coordinates game sessions and application-level actions,
+  such as starting a game and applying a player's move.
+- `src/ai/` contains observations used by the policy, the neural network,
+  inference, PPO, and model checkpoint loading and saving.
+- `src/env/` adapts game instances into training environments, builds
+  observations, and manages batches of parallel games.
+- `src/training/` contains the training loop, curriculum, metrics, and
+  evaluation orchestration.
+- `src/ui/raylib/` handles menus, drawing, and keyboard or mouse input. It
+  translates user input into game actions; it does not implement game rules.
+- `apps/app/` contains the single graphical program's entry point. Its menu
+  will launch human play, AI viewing, or training modes without requiring a
+  separate app for each.
+- `tests/` holds automated tests, grouped by the component they exercise.
+- `cmake/` is for reusable CMake helpers if the root build file needs them.
+
+### Data and generated files
+
+- `maps/` holds example or user-created map files.
+- `checkpoints/` holds generated model checkpoints. Keep these out of Git.
+- `runs/` holds generated training logs, such as CSV metrics. Keep these out of
+  Git.
+- `build/` holds compiler and CMake output. Keep it out of Git.
+
+Keep the game library independent of UI and machine-learning dependencies.
+The app links the UI and the modes it offers; tests and the game library should
+not need to link raylib unnecessarily.
+
+`.gitignore` excludes `build/`, `.DS_Store`, `checkpoints/`, `runs/`, and
+`*.pt`. Models move between machines by cloud drive or USB.
 
 ## Roadmap
 
@@ -137,7 +194,7 @@ snake-ai/
 - [ ] Git repository
 - [ ] Game engine and tests
 - [ ] Map generator
-- [ ] Viewer
+- [ ] Graphical menu and human-play mode
 - [ ] Parallel environments and observations
 - [ ] PPO trainer
 - [ ] Fill 10x10
