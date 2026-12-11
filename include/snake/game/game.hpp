@@ -55,6 +55,7 @@ enum class Event : std::uint8_t {
   Starved,
   Won,
   AlreadyFinished,
+  Trapped,
 };
 
 // Cell categories returned by cellAt; positions outside the board are walls.

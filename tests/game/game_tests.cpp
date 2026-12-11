@@ -165,32 +165,47 @@ void TestStarvationAndDeterministicFood() {
           "The configured starvation limit should end the game");
 }
 
-void TestFullBoardWins() {
-  // A full board and a board whose remaining cells are unreachable are both
-  // completed episodes from the engine's reachable-space perspective.
+void TestLastFoodWinsAndTrapsLose() {
   GameConfig config;
   config.width = 4;
   config.height = 1;
-  config.initialSnake = {{3, 0}, {2, 0}, {1, 0}, {0, 0}};
+  config.initialSnake = {{2, 0}, {1, 0}, {0, 0}};
   config.initialDirection = Direction::Right;
+  config.initialFood = Position{3, 0};
   Game game(config);
 
-  Require(game.state().status == Status::Won,
-          "A board with no free cells should start in the won state");
-  Require(game.state().endReason == Event::Won, "Win reason should be observable");
+  const auto finalFood = game.step(Action::Straight);
+  Require(finalFood.event == Event::Won && finalFood.ateFood &&
+              finalFood.done && game.state().status == Status::Won,
+          "Eating the last empty cell should win");
 
-  GameConfig isolatedConfig;
-  isolatedConfig.width = 4;
-  isolatedConfig.height = 3;
-  isolatedConfig.initialSnake = {
-      {1, 0}, {0, 0}, {0, 1}, {1, 1}, {1, 2}, {0, 2}};
-  isolatedConfig.initialDirection = Direction::Right;
-  isolatedConfig.obstacles = {{2, 0}, {2, 1}, {2, 2}};
-  Game isolatedGame(isolatedConfig);
-  Require(isolatedGame.state().status == Status::Won,
-          "Unreachable empty cells should not prevent a win");
-  Require(isolatedGame.reachableFreeCellCount() == 0,
-          "Reachable free-cell count should exclude isolated cells");
+  GameConfig trappedConfig;
+  trappedConfig.width = 5;
+  trappedConfig.height = 5;
+  trappedConfig.initialSnake = {{2, 1}, {1, 1}, {1, 2}};
+  trappedConfig.initialDirection = Direction::Right;
+  trappedConfig.initialFood = Position{2, 2};
+  trappedConfig.obstacles = {{3, 0}, {4, 1}, {3, 2}};
+  Game trappedGame(trappedConfig);
+
+  const auto trapped = trappedGame.step(Action::Straight);
+  Require(trapped.event == Event::Trapped && !trapped.ateFood && trapped.done &&
+              trappedGame.state().status == Status::Lost,
+          "Getting trapped without eating the final food must lose");
+
+  GameConfig noFoodConfig;
+  noFoodConfig.width = 4;
+  noFoodConfig.height = 1;
+  noFoodConfig.initialSnake = {{3, 0}, {2, 0}, {1, 0}, {0, 0}};
+  noFoodConfig.initialDirection = Direction::Right;
+  bool rejected = false;
+  try {
+    Game noFoodGame(noFoodConfig);
+  } catch (const std::invalid_argument&) {
+    rejected = true;
+  }
+  Require(rejected,
+          "A game with no initial food space must not start as a win");
 }
 
 void TestRandomMapGeneration() {
@@ -249,7 +264,7 @@ int main() {
     TestWallAndObstacleCollisions();
     TestSelfCollisionAndVacatingTail();
     TestStarvationAndDeterministicFood();
-    TestFullBoardWins();
+    TestLastFoodWinsAndTrapsLose();
     TestRandomMapGeneration();
   } catch (const std::exception& error) {
     std::cerr << "Game test failed: " << error.what() << '\n';

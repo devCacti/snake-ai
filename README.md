@@ -46,8 +46,8 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 ## Build and run
 
 Run these commands from the repository root. The current `snake_app` needs
-CMake and raylib; LibTorch will be needed when the AI and training targets are
-implemented.
+CMake, raylib, and LibTorch. CMake looks in `~/libtorch` by default; set
+`SNAKE_LIBTORCH_DIR` when LibTorch is installed elsewhere.
 
 ### macOS
 
@@ -55,7 +55,8 @@ Install raylib if needed with `brew install raylib`, then configure, build, and
 run:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DSNAKE_LIBTORCH_DIR="$HOME/libtorch"
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ./build/snake_app
@@ -63,23 +64,25 @@ ctest --test-dir build --output-on-failure
 
 ### Windows (PowerShell)
 
-With MSVC and raylib available to CMake:
+With MSVC, raylib, and LibTorch available to CMake:
 
 ```powershell
-cmake -S . -B build
+cmake -S . -B build -DSNAKE_LIBTORCH_DIR="C:\libtorch"
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 .\build\Release\snake_app.exe
 ```
 
-The app opens to the main menu. Choose **Play Snake** to play; the AI viewing
-and training menu entries are not connected yet.
+The app opens to the main menu. **Play Snake** opens the human-game settings;
+**Train AI** opens training configuration and progress. AI viewing remains a
+placeholder.
 
 ## Architecture
 
 - **Game:** snake rules, board, obstacles, food. No dependency on LibTorch or raylib.
 - **Environments:** a bounded batch of independent games stepped without
-  rendering; parallelize CPU simulation only when benchmarks show it helps.
+  rendering. Games are currently stepped sequentially; parallelize CPU
+  simulation only when benchmarks show it helps.
 - **AI:** a small shared policy/value network and PPO, using batched inference
   and updates on the selected backend (accelerator when it is beneficial).
 - **Training:** a non-rendering training workflow started from the graphical
@@ -93,7 +96,10 @@ and training menu entries are not connected yet.
 - The snake dies on hitting a wall, an obstacle or its body.
 - Eating food grows the snake by one cell.
 - Food spawns only on free cells.
-- The game is won when no free reachable cell remains.
+- The game is won only when the snake eats food on the last free,
+  non-obstacle cell.
+- If the snake traps itself so no food cell remains reachable before eating the
+  last free cell, the episode is a loss.
 
 The `snake_game` core has no raylib or LibTorch dependency. Human controls and
 AI policies use the same relative actions (`TurnLeft`, `Straight`, `TurnRight`)
@@ -112,10 +118,10 @@ evaluation rather than by training reward alone.
 
 - **Algorithm:** PPO.
 - **Network:** shared small CNN encoder with separate policy and value heads.
-  The initial preset uses three modest convolution layers and a 128-unit shared
-  layer; it is large enough to learn local geometry without making rollout
-  updates or checkpoints expensive. The default model folder name is
-  `snake_ppo_cnn_small`.
+  The default preset uses convolution widths 16/32/32 and a 128-unit shared
+  layer, adjustable in training settings. It is large enough to learn local
+  geometry without making rollout updates or checkpoints expensive. The
+  default model folder name is `snake_ppo_cnn_small`.
 - **Observation:**
   - An 11x11 egocentric grid, centered on the head and rotated so forward is
     always the same direction. Planes distinguish board edges, obstacles,
@@ -136,9 +142,11 @@ evaluation rather than by training reward alone.
   probability distribution. The mask prevents immediate collisions; it does
   not encode long-term safety.
 - **Rewards:** begin with +1 per food, a terminal penalty for death/starvation,
-  and a distinct win bonus. Keep reward components observable in metrics;
-  avoid arbitrary distance rewards initially, adding potential-based shaping
-  only if evaluation shows that sparse feedback is blocking learning.
+  and a distinct win bonus awarded only for eating the final free cell. A
+  trapped state before that is a loss, not a win. Keep reward components
+  observable in metrics; avoid arbitrary distance rewards initially, adding
+  potential-based shaping only if evaluation shows that sparse feedback is
+  blocking learning.
 - **Starvation limit:** end an episode after too many steps without food,
   scaled to board size and snake length, to bound unproductive episodes.
 
@@ -150,33 +158,45 @@ evaluation rather than by training reward alone.
   value loss, entropy regularization, and gradient clipping. Start with
   conservative, documented hyperparameters and tune against held-out results.
 - Simulate environments on CPU and batch policy inference and optimizer work
-  on the selected backend. Keep rollout storage fixed-size; store compact grid
-  observations and convert to float tensors in batches. Benchmark CPU and
-  available accelerators instead of assuming GPU/MPS is always faster, and
-  bound worker count and rollout size to the machine's memory.
-- Curriculum: begin with seeded empty 8x8/10x10 boards; progress to varied
-  starts and snake lengths, then introduce the existing valid-map generator
-  and moderate obstacle densities. Retain some simpler cases while increasing
-  difficulty, and advance based on validation performance rather than a fixed
-  episode count. Larger boards are a later generalization test, not a promise.
+  on the selected backend. The current bounded batch is sequential CPU
+  simulation, not a set of parallel training processes. Keep rollout storage
+  fixed-size; retain grid observations as bytes, pack the rollout once, and
+  gather PPO minibatches from that packed batch. Convert only each selected
+  minibatch to float for the network. Benchmark CPU and available accelerators
+  instead of assuming GPU/MPS is always faster, and bound environment count
+  and rollout size to the machine's memory.
+- Curriculum: begin with a smaller empty board, then the selected empty board,
+  add the configured obstacle density, and finally vary starting snake length.
+  Retain one simpler case for every three current-difficulty games, and advance
+  after two consecutive evaluations meet the configured win-rate threshold.
+  The obstacle density defaults to 0%, so obstacles are opt-in.
+  Larger boards are a later generalization test, not a promise.
 - Keep training headless and off the UI thread. The app should display
   iteration, environment steps/second, recent score and fill metrics, and
   evaluation results, while allowing pause and graceful stop.
-- Use independent training and fixed validation/test seeds. Record episodes,
-  reward components, score, win rate, fill share, throughput, configuration,
-  seed, and backend in a run log. Define fill share against the number of cells
-  reachable at episode start so results are comparable across maps.
-- The training setup screen should offer a user-editable model folder name,
-  defaulting to `snake_ppo_cnn_small`, plus a recommended curriculum and
-  automatic device selection. Keep advanced PPO knobs out of the first UI.
+- Use independent training seeds and a deterministic evaluation seed stream.
+  Record episodes, food and terminal reward components, score, win rate, fill
+  share, throughput, configuration, seed, and backend in a run log. Define fill
+  share against the number of cells reachable at episode start so results are
+  comparable across maps.
+- The training setup screen groups run/checkpoint, environment/curriculum,
+  network, and PPO/reward settings into separate sections. It should offer a
+  user-editable model folder name, defaulting to `snake_ppo_cnn_small`, plus a
+  recommended curriculum and automatic device selection. Environment count,
+  Torch CPU threads, rollout length, update count, board/difficulty settings,
+  network widths, PPO hyperparameters, reward values, evaluation cadence, and
+  checkpoint cadence are editable and initialized to recommended defaults.
   Store each run under `checkpoints/<model-name>/<run-id>/` and its metrics
   under `runs/<model-name>/<run-id>/`; reject unsafe names and avoid silently
   overwriting an existing run.
 - Save `latest` periodically and retain the best held-out checkpoint. Include
   model/observation versions, PPO and curriculum settings, optimizer state,
-  progress counters, normalizers, and RNG states so interrupted training can
-  resume. Write checkpoints atomically and load tensors through a portable
-  device path so CUDA/MPS/CPU runs can exchange models.
+  progress counters, and RNG state so interrupted training can resume. Per-
+  episode logs include seeds and outcomes. A resumed run restores the model,
+  optimizer and counters, then starts fresh environments at an iteration
+  boundary. Write checkpoints atomically
+  and load tensors through a portable device path so CUDA/MPS/CPU runs can
+  exchange models.
 
 ## Random maps
 
@@ -196,8 +216,10 @@ evaluation rather than by training reward alone.
 - Opens with a menu to choose human play, watch an AI model, train, or exit.
 - Starts and controls the available modes from one application.
 - Training will open a setup screen for the model folder name and recommended
-  run settings, then a responsive progress screen; training work must not block
-  drawing or input.
+  run settings, with detailed editable environment, network, PPO, reward, and
+  checkpoint values. Its responsive progress screen reports training status,
+  throughput, episode/evaluation metrics, and curriculum stage; it never
+  renders a game board. Training work must not block drawing or input.
 - Choosing human play opens settings for board width/height (8-40), obstacles,
   target obstacle density (0-30%), and game speed (3-20 steps/second).
 - The board and snake are previewed before play. Press an arrow key to start;
@@ -212,19 +234,21 @@ evaluation rather than by training reward alone.
 - Hand-drawn map editing is planned.
 - Watch the snake play at an adjustable speed.
 - Saving hand-drawn boards is optional and can be added later.
-- AI viewing and training are still placeholders until those features are
-  connected.
+- AI viewing remains a placeholder. Training uses the headless PPO workflow
+  and the progress screen.
 - The current menu is designed to be lightweight: simple 2D drawing capped at
   60 FPS, with static text and no per-frame C++ string allocations. It has not
   been profiled yet, so actual resource use is not measured.
 
 ## Evaluation
 
-- Keep a fixed list of seeds and sizes that is never used in training.
-- Compare models on that same list.
-- Report average fill share and score, win rate, and best result. Fill share is
-  the fraction of cells reachable at the start that are occupied by the snake
-  at episode end.
+- Training evaluates on a deterministic set of seeds that is separate from the
+  training seed stream, at the configured board dimensions and current
+  curriculum stage. A broader fixed benchmark across board sizes is still
+  needed before claiming generalization.
+- Compare models on the same evaluation settings. Report average fill share and
+  score, win rate, and best fill share. Fill share is the fraction of cells
+  reachable at the start that are occupied by the snake at episode end.
 
 ## Project structure
 
@@ -307,8 +331,8 @@ not need to link raylib unnecessarily.
 - [x] Game engine and tests
 - [x] Seeded random map generator
 - [x] Menu, game settings, preview, and initial human-play mode
-- [ ] Parallel environments and observations
-- [ ] PPO trainer
+- [x] Headless batched environments and observations
+- [x] PPO trainer, checkpointing, and training UI
 - [ ] Fill 10x10
 - [ ] Curriculum: mixed sizes and obstacles
-- [ ] Evaluation on unseen boards
+- [x] Evaluation on fixed unseen seeds

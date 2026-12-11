@@ -1,11 +1,15 @@
 #include <cstdint>
+#include <exception>
+#include <string>
 
 #include "game_screen.hpp"
 #include "menu.hpp"
 #include "settings_screen.hpp"
+#include "training_screen.hpp"
 
 #include "snake/game/game.hpp"
 #include "snake/game/map_generator.hpp"
+#include "snake/training/training.hpp"
 #include "raylib.h"
 
 int main() {
@@ -18,6 +22,11 @@ int main() {
 
   snake::ui::MainMenu menu;
   snake::ui::SettingsScreen settingsScreen;
+  snake::ui::TrainingSettingsScreen trainingSettingsScreen;
+  snake::ui::TrainingProgressScreen trainingProgressScreen;
+  snake::training::TrainingConfig trainingConfig;
+  snake::training::TrainingSession trainingSession;
+  std::string trainingSetupError;
   snake::ui::PlaySettings playSettings;
   snake::game::GameConfig gameConfig;
   snake::game::Game game(gameConfig);
@@ -29,6 +38,8 @@ int main() {
     Preview,
     HumanGame,
     ModeInfo,
+    TrainingSettings,
+    TrainingProgress,
   };
   // One app loop owns navigation and switches which screen is drawn/updated.
   Screen screen = Screen::Menu;
@@ -89,7 +100,10 @@ int main() {
           IsKeyDown(KEY_S) || IsKeyDown(KEY_D) || IsKeyDown(KEY_ENTER) ||
           IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_ESCAPE) ||
           IsKeyDown(KEY_BACKSPACE);
-      if (!navigationKeyDown) {
+      const bool trainingKeyDown =
+          IsKeyDown(KEY_TAB) || IsKeyDown(KEY_F5) || IsKeyDown(KEY_P) ||
+          IsKeyDown(KEY_S);
+      if (!navigationKeyDown && !trainingKeyDown) {
         waitForInputRelease = false;
       }
     } else {
@@ -103,6 +117,9 @@ int main() {
           }
           if (*action == snake::ui::MenuAction::Play) {
             screen = Screen::Settings;
+          } else if (*action == snake::ui::MenuAction::Train) {
+            trainingSetupError.clear();
+            screen = Screen::TrainingSettings;
           } else {
             activeScreen = *action;
             screen = Screen::ModeInfo;
@@ -114,6 +131,29 @@ int main() {
         if (action == snake::ui::SettingsAction::Preview) {
           showPreview();
         } else if (action == snake::ui::SettingsAction::Back) {
+          screen = Screen::Menu;
+        }
+      } else if (screen == Screen::TrainingSettings) {
+        const snake::ui::TrainingSettingsAction action =
+            trainingSettingsScreen.Update(trainingConfig, trainingSetupError);
+        if (action == snake::ui::TrainingSettingsAction::Start) {
+          try {
+            snake::training::validate(trainingConfig);
+            if (trainingSession.start(trainingConfig)) {
+              screen = Screen::TrainingProgress;
+            } else {
+              trainingSetupError = "A training session is already active.";
+            }
+          } catch (const std::exception& error) {
+            trainingSetupError = error.what();
+          }
+        } else if (action == snake::ui::TrainingSettingsAction::Back) {
+          screen = Screen::Menu;
+        }
+      } else if (screen == Screen::TrainingProgress) {
+        if (trainingProgressScreen.Update(trainingSession) ==
+            snake::ui::TrainingProgressAction::Back) {
+          trainingSession.join();
           screen = Screen::Menu;
         }
       } else if (screen == Screen::Preview) {
@@ -172,6 +212,10 @@ int main() {
       menu.Draw();
     } else if (screen == Screen::Settings) {
       settingsScreen.Draw(playSettings);
+    } else if (screen == Screen::TrainingSettings) {
+      trainingSettingsScreen.Draw(trainingConfig, trainingSetupError);
+    } else if (screen == Screen::TrainingProgress) {
+      trainingProgressScreen.Draw(trainingConfig, trainingSession.progress());
     } else if (screen == Screen::Preview) {
       snake::ui::DrawGameScreen(game, true);
     } else if (screen == Screen::HumanGame) {
@@ -182,6 +226,8 @@ int main() {
     EndDrawing();
   }
 
+  trainingSession.requestStop();
+  trainingSession.join();
   CloseWindow();
   return 0;
 }

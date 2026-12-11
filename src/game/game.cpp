@@ -186,12 +186,12 @@ Game::Game(GameConfig config)
       throw std::invalid_argument("Initial food must be reachable from the snake");
     }
   } else {
-    // Generate initial food only in the currently reachable area. A board with
-    // no reachable free cell is already complete.
+    // Generate initial food only in the currently reachable area. A board
+    // without an initial food location is invalid, not a completed game.
     collectReachableFreeCells();
     if (!spawnFood()) {
-      state_.status = Status::Won;
-      state_.endReason = Event::Won;
+      throw std::invalid_argument(
+          "The initial snake must have a reachable empty cell for food");
     }
   }
 }
@@ -244,15 +244,19 @@ StepResult Game::step(Action action) {
     state_.food.reset();
 
     collectReachableFreeCells();
-    if (reachableFreeCells_.empty()) {
+    if (freeCells_.empty()) {
       state_.status = Status::Won;
       state_.endReason = Event::Won;
       return {Event::Won, true, true};
     }
+    if (reachableFreeCells_.empty()) {
+      state_.status = Status::Lost;
+      state_.endReason = Event::Trapped;
+      return {Event::Trapped, true, true};
+    }
     if (!spawnFood()) {
-      state_.status = Status::Won;
-      state_.endReason = Event::Won;
-      return {Event::Won, true, true};
+      throw std::logic_error(
+          "Reachable free cells disappeared before food placement");
     }
     return {Event::AteFood, true, false};
   }
@@ -269,13 +273,13 @@ StepResult Game::step(Action action) {
   state_.snake.push_front(destination);
   snakeCells_[indexOf(destination)] = 1;
 
-  // Recompute reachability after movement. This supports both win detection
-  // and the AI's reachable-space observation without allocating each step.
+  // Recompute reachability after movement to detect traps and update the
+  // AI observation without allocating a new flood-fill workspace.
   collectReachableFreeCells();
   if (reachableFreeCells_.empty()) {
-    state_.status = Status::Won;
-    state_.endReason = Event::Won;
-    return {Event::Won, false, true};
+    state_.status = Status::Lost;
+    state_.endReason = Event::Trapped;
+    return {Event::Trapped, false, true};
   }
 
   if (config_.starvationLimit > 0 &&
