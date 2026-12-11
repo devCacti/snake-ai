@@ -7,10 +7,23 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(raylib REQUIRED)
 
+add_library(snake_game
+  src/game/game.cpp
+)
+target_include_directories(snake_game PUBLIC include)
+
 add_executable(snake_app
   apps/app/main.cpp
+  src/ui/raylib/game_screen.cpp
   src/ui/raylib/menu.cpp
 )
 
 target_include_directories(snake_app PRIVATE src/ui/raylib)
-target_link_libraries(snake_app PRIVATE raylib)
+target_link_libraries(snake_app PRIVATE raylib snake_game)
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(snake_game_tests tests/game/game_tests.cpp)
+  target_link_libraries(snake_game_tests PRIVATE snake_game)
+  add_test(NAME snake_game_tests COMMAND snake_game_tests)
+endif()

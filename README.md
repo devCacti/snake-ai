@@ -61,6 +61,16 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 - Food spawns only on free cells.
 - The game is won when no free reachable cell remains.
 
+The `snake_game` core has no raylib or LibTorch dependency. Human controls and
+AI policies use the same relative actions (`TurnLeft`, `Straight`, `TurnRight`)
+through `Game::step`. The public game state exposes the ordered snake, heading,
+food, score, step counts, and terminal reason; `cellAt` provides grid data and
+`safeActions` provides an immediate-collision mask. The core also tracks the
+number of reachable free cells for fill-share metrics and only places food in
+reachable space. Each step reports events such as food eaten, collisions,
+starvation, or winning so an AI environment can build rewards and training
+records without changing the game rules.
+
 ## AI design
 
 These are starting points, to be tuned by experiment.
@@ -72,7 +82,10 @@ These are starting points, to be tuned by experiment.
   - Food direction and distance, since food may be outside the view.
   - Tail direction.
   - Free space left reachable after each move (flood fill), as a share of all free cells.
-- **Actions:** turn left, go straight, turn right.
+- **Actions:** turn left, go straight, turn right. Three relative actions fit
+  the heading-rotated observation, preserve directional symmetry, and omit the
+  impossible 180-degree reversal. Human arrow/WASD input is converted to these
+  actions, so the interface remains familiar without expanding the AI output.
 - **Action masking:** block moves that die immediately, when a safe move exists.
 - **Rewards:** +1 for food, -1 for death, a bonus for winning.
 - **Starvation limit:** end the game after too many steps without food, scaled to board size and snake length.
@@ -101,13 +114,16 @@ These are starting points, to be tuned by experiment.
 
 - Opens with a menu to choose human play, watch an AI model, train, or exit.
 - Starts and controls the available modes from one application.
+- Human play is available on a 10x10 board using the arrow keys or WASD for
+  absolute directions. Direct reversal is blocked because it would collide
+  with the snake.
 - Loads and reloads checkpoints.
 - Pick the board size.
 - Generate a random map, or draw and edit obstacles with the mouse.
 - Watch the snake play at an adjustable speed.
 - Saving hand-drawn boards is optional and can be added later.
-- The menu is implemented; its game, AI, and training choices are placeholders
-  until those features are connected.
+- AI viewing and training are still placeholders until those features are
+  connected.
 - The current menu is designed to be lightweight: simple 2D drawing capped at
   60 FPS, with static text and no per-frame C++ string allocations. It has not
   been profiled yet, so actual resource use is not measured.
@@ -196,9 +212,9 @@ not need to link raylib unnecessarily.
 
 - [ ] Environment setup and device test on both machines
 - [ ] Git repository
-- [ ] Game engine and tests
+- [x] Game engine and tests
 - [ ] Map generator
-- [ ] Graphical menu and human-play mode
+- [x] Graphical menu and initial human-play mode
 - [ ] Parallel environments and observations
 - [ ] PPO trainer
 - [ ] Fill 10x10

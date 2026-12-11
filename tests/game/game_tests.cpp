@@ -1,0 +1,200 @@
+#include "snake/game/game.hpp"
+
+#include <array>
+#include <exception>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+
+using snake::game::Action;
+using snake::game::Direction;
+using snake::game::Event;
+using snake::game::Game;
+using snake::game::GameConfig;
+using snake::game::Position;
+using snake::game::Status;
+
+void Require(bool condition, const char* message) {
+  if (!condition) {
+    throw std::runtime_error(message);
+  }
+}
+
+void TestAbsoluteDirectionMapping() {
+  using snake::game::actionForDirection;
+
+  constexpr std::array<Direction, 4> directions{
+      Direction::Up,
+      Direction::Right,
+      Direction::Down,
+      Direction::Left,
+  };
+  for (std::size_t index = 0; index < directions.size(); ++index) {
+    const Direction heading = directions[index];
+    Require(actionForDirection(heading, heading) == Action::Straight,
+            "Requesting the current heading should go straight");
+    Require(actionForDirection(heading, directions[(index + 3) % 4]) ==
+                Action::TurnLeft,
+            "Requesting the left-hand direction should turn left");
+    Require(actionForDirection(heading, directions[(index + 1) % 4]) ==
+                Action::TurnRight,
+            "Requesting the right-hand direction should turn right");
+    Require(!actionForDirection(heading, directions[(index + 2) % 4]).has_value(),
+            "A direct reversal should be rejected");
+  }
+}
+
+GameConfig StraightCorridor() {
+  GameConfig config;
+  config.width = 8;
+  config.height = 6;
+  config.initialSnake = {{3, 2}, {2, 2}, {1, 2}};
+  config.initialDirection = Direction::Right;
+  config.initialFood = Position{7, 5};
+  return config;
+}
+
+void TestStraightMove() {
+  Game game(StraightCorridor());
+  const auto result = game.step(Action::Straight);
+
+  Require(result.event == Event::Moved && !result.done, "Straight move should continue");
+  Require(game.state().snake.front() == Position{4, 2}, "Head should move one cell");
+  Require(game.state().snake.back() == Position{2, 2}, "Tail should move one cell");
+  Require(game.state().score == 0, "A normal move should not change score");
+  Require(game.cellAt({4, 2}) == snake::game::CellType::Snake,
+          "Grid query should expose the snake cell");
+}
+
+void TestFoodGrowthAndEvent() {
+  GameConfig config = StraightCorridor();
+  config.initialFood = Position{4, 2};
+  Game game(config);
+  const auto result = game.step(Action::Straight);
+
+  Require(result.event == Event::AteFood && result.ateFood,
+          "Eating should be reported to the caller");
+  Require(game.state().snake.size() == 4, "Eating should grow the snake");
+  Require(game.state().score == 1, "Eating should increment the score");
+  Require(game.state().stepsSinceFood == 0, "Eating should reset starvation steps");
+  Require(game.state().food.has_value(), "Food should respawn after being eaten");
+  Require(game.cellAt(*game.state().food) == snake::game::CellType::Food,
+          "Grid query should expose the food cell");
+}
+
+void TestWallAndObstacleCollisions() {
+  GameConfig wallConfig;
+  wallConfig.width = 7;
+  wallConfig.height = 6;
+  wallConfig.initialSnake = {{6, 3}, {5, 3}, {4, 3}};
+  wallConfig.initialDirection = Direction::Right;
+  wallConfig.initialFood = Position{0, 0};
+  Game wallGame(wallConfig);
+  const auto wallResult = wallGame.step(Action::Straight);
+  Require(wallResult.event == Event::HitWall && wallGame.state().status == Status::Lost,
+          "Crossing the board edge should lose the game");
+
+  GameConfig obstacleConfig = StraightCorridor();
+  obstacleConfig.obstacles = {{4, 2}};
+  obstacleConfig.initialFood = Position{7, 5};
+  Game obstacleGame(obstacleConfig);
+  const auto obstacleResult = obstacleGame.step(Action::Straight);
+  Require(obstacleResult.event == Event::HitObstacle,
+          "Hitting an obstacle should be reported");
+}
+
+void TestSelfCollisionAndVacatingTail() {
+  GameConfig collisionConfig;
+  collisionConfig.width = 8;
+  collisionConfig.height = 7;
+  collisionConfig.initialSnake = {{3, 3}, {2, 3}, {2, 2}, {3, 2}, {4, 2}};
+  collisionConfig.initialDirection = Direction::Right;
+  collisionConfig.initialFood = Position{7, 6};
+  Game collisionGame(collisionConfig);
+  Require(!collisionGame.safeActions()[0], "Unsafe turn should be masked");
+  const auto collisionResult = collisionGame.step(Action::TurnLeft);
+  Require(collisionResult.event == Event::HitSnake,
+          "Turning into the body should lose the game");
+
+  GameConfig tailConfig;
+  tailConfig.width = 8;
+  tailConfig.height = 7;
+  tailConfig.initialSnake = {{3, 3}, {2, 3}, {2, 2}, {3, 2}};
+  tailConfig.initialDirection = Direction::Right;
+  tailConfig.initialFood = Position{7, 6};
+  Game tailGame(tailConfig);
+  Require(tailGame.safeActions()[0], "Moving into a vacating tail should be safe");
+  const auto tailResult = tailGame.step(Action::TurnLeft);
+  Require(tailResult.event == Event::Moved && tailGame.state().status == Status::Running,
+          "Moving into the vacating tail should not cause self-collision");
+}
+
+void TestStarvationAndDeterministicFood() {
+  GameConfig randomConfig = StraightCorridor();
+  randomConfig.initialFood.reset();
+  randomConfig.seed = 1234;
+  Game first(randomConfig);
+  Game second(randomConfig);
+
+  Require(first.state().food == second.state().food,
+          "The same seed should produce the same initial food");
+  const auto firstResult = first.step(Action::Straight);
+  const auto secondResult = second.step(Action::Straight);
+  Require(firstResult.event == secondResult.event &&
+              first.state().food == second.state().food,
+          "The same seed and actions should produce the same game state");
+
+  GameConfig starvationConfig = StraightCorridor();
+  starvationConfig.starvationLimit = 1;
+  Game starvingGame(starvationConfig);
+  const auto starvationResult = starvingGame.step(Action::Straight);
+  Require(starvationResult.event == Event::Starved && starvationResult.done,
+          "The configured starvation limit should end the game");
+}
+
+void TestFullBoardWins() {
+  GameConfig config;
+  config.width = 4;
+  config.height = 1;
+  config.initialSnake = {{3, 0}, {2, 0}, {1, 0}, {0, 0}};
+  config.initialDirection = Direction::Right;
+  Game game(config);
+
+  Require(game.state().status == Status::Won,
+          "A board with no free cells should start in the won state");
+  Require(game.state().endReason == Event::Won, "Win reason should be observable");
+
+  GameConfig isolatedConfig;
+  isolatedConfig.width = 4;
+  isolatedConfig.height = 3;
+  isolatedConfig.initialSnake = {
+      {1, 0}, {0, 0}, {0, 1}, {1, 1}, {1, 2}, {0, 2}};
+  isolatedConfig.initialDirection = Direction::Right;
+  isolatedConfig.obstacles = {{2, 0}, {2, 1}, {2, 2}};
+  Game isolatedGame(isolatedConfig);
+  Require(isolatedGame.state().status == Status::Won,
+          "Unreachable empty cells should not prevent a win");
+  Require(isolatedGame.reachableFreeCellCount() == 0,
+          "Reachable free-cell count should exclude isolated cells");
+}
+
+}  // namespace
+
+int main() {
+  try {
+    TestAbsoluteDirectionMapping();
+    TestStraightMove();
+    TestFoodGrowthAndEvent();
+    TestWallAndObstacleCollisions();
+    TestSelfCollisionAndVacatingTail();
+    TestStarvationAndDeterministicFood();
+    TestFullBoardWins();
+  } catch (const std::exception& error) {
+    std::cerr << "Game test failed: " << error.what() << '\n';
+    return 1;
+  }
+
+  std::cout << "All game tests passed\n";
+  return 0;
+}
