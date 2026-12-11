@@ -78,8 +78,10 @@ and training menu entries are not connected yet.
 ## Architecture
 
 - **Game:** snake rules, board, obstacles, food. No dependency on LibTorch or raylib.
-- **Environments:** thousands of games stepped in parallel across CPU cores, building observations.
-- **AI:** network and PPO, running on the GPU.
+- **Environments:** a bounded batch of independent games stepped without
+  rendering; parallelize CPU simulation only when benchmarks show it helps.
+- **AI:** a small shared policy/value network and PPO, using batched inference
+  and updates on the selected backend (accelerator when it is beneficial).
 - **Training:** a non-rendering training workflow started from the graphical
   app's menu.
 - **Graphical app:** one application with a menu for human play, AI viewing, or
@@ -105,32 +107,76 @@ records without changing the game rules.
 
 ## AI design
 
-These are starting points, to be tuned by experiment.
+These are a deliberately small, testable baseline, to be tuned by held-out
+evaluation rather than by training reward alone.
 
 - **Algorithm:** PPO.
-- **Network:** small convolutional network with a policy output and a value output.
+- **Network:** shared small CNN encoder with separate policy and value heads.
+  The initial preset uses three modest convolution layers and a 128-unit shared
+  layer; it is large enough to learn local geometry without making rollout
+  updates or checkpoints expensive. The default model folder name is
+  `snake_ppo_cnn_small`.
 - **Observation:**
-  - A grid centred on the snake's head and rotated to its heading (start with 11x11), with channels for walls and obstacles, body, tail and food.
-  - Food direction and distance, since food may be outside the view.
-  - Tail direction.
-  - Free space left reachable after each move (flood fill), as a share of all free cells.
+  - An 11x11 egocentric grid, centered on the head and rotated so forward is
+    always the same direction. Planes distinguish board edges, obstacles,
+    snake body/tail, and food.
+  - A small normalized feature vector for food and tail direction/distance,
+    snake length, reachable free-space share, and starvation progress.
+  - The observation shape and normalization are versioned with checkpoints.
+    This view covers a 10x10 board, but is partially observed on larger boards;
+    loading the same model there is supported as an experiment, not a guarantee
+    of successful generalization.
 - **Actions:** turn left, go straight, turn right. Three relative actions fit
   the heading-rotated observation, preserve directional symmetry, and omit the
   impossible 180-degree reversal. Human arrow/WASD input is converted to these
   actions, so the interface remains familiar without expanding the AI output.
-- **Action masking:** block moves that die immediately, when a safe move exists.
-- **Rewards:** +1 for food, -1 for death, a bonus for winning.
-- **Starvation limit:** end the game after too many steps without food, scaled to board size and snake length.
+- **Action masking:** apply `safeActions()` before sampling and when computing
+  PPO log-probabilities, but only when at least one action is safe. Explicitly
+  handle the all-unsafe state so the policy never receives an invalid
+  probability distribution. The mask prevents immediate collisions; it does
+  not encode long-term safety.
+- **Rewards:** begin with +1 per food, a terminal penalty for death/starvation,
+  and a distinct win bonus. Keep reward components observable in metrics;
+  avoid arbitrary distance rewards initially, adding potential-based shaping
+  only if evaluation shows that sparse feedback is blocking learning.
+- **Starvation limit:** end an episode after too many steps without food,
+  scaled to board size and snake length, to bound unproductive episodes.
 
 ## Training
 
-- Start on small boards without obstacles.
-- Then mix board sizes and increase obstacle density, up to about 15%.
-- Sometimes spawn the snake already long, to practise endgames.
-- Training environments run without rendering; the graphical app can show
-  training progress.
-- Print every few seconds, and write to CSV: games played, steps per second, average score, best score, share of reachable cells filled.
-- Save checkpoints regularly, including optimiser state, so a run can resume on either machine.
+- Use standard on-policy PPO: collect a fixed rollout from a bounded pool of
+  seeded environments, compute returns with GAE, normalize advantages, then
+  perform a small fixed number of minibatch epochs with clipped policy loss,
+  value loss, entropy regularization, and gradient clipping. Start with
+  conservative, documented hyperparameters and tune against held-out results.
+- Simulate environments on CPU and batch policy inference and optimizer work
+  on the selected backend. Keep rollout storage fixed-size; store compact grid
+  observations and convert to float tensors in batches. Benchmark CPU and
+  available accelerators instead of assuming GPU/MPS is always faster, and
+  bound worker count and rollout size to the machine's memory.
+- Curriculum: begin with seeded empty 8x8/10x10 boards; progress to varied
+  starts and snake lengths, then introduce the existing valid-map generator
+  and moderate obstacle densities. Retain some simpler cases while increasing
+  difficulty, and advance based on validation performance rather than a fixed
+  episode count. Larger boards are a later generalization test, not a promise.
+- Keep training headless and off the UI thread. The app should display
+  iteration, environment steps/second, recent score and fill metrics, and
+  evaluation results, while allowing pause and graceful stop.
+- Use independent training and fixed validation/test seeds. Record episodes,
+  reward components, score, win rate, fill share, throughput, configuration,
+  seed, and backend in a run log. Define fill share against the number of cells
+  reachable at episode start so results are comparable across maps.
+- The training setup screen should offer a user-editable model folder name,
+  defaulting to `snake_ppo_cnn_small`, plus a recommended curriculum and
+  automatic device selection. Keep advanced PPO knobs out of the first UI.
+  Store each run under `checkpoints/<model-name>/<run-id>/` and its metrics
+  under `runs/<model-name>/<run-id>/`; reject unsafe names and avoid silently
+  overwriting an existing run.
+- Save `latest` periodically and retain the best held-out checkpoint. Include
+  model/observation versions, PPO and curriculum settings, optimizer state,
+  progress counters, normalizers, and RNG states so interrupted training can
+  resume. Write checkpoints atomically and load tensors through a portable
+  device path so CUDA/MPS/CPU runs can exchange models.
 
 ## Random maps
 
@@ -149,6 +195,9 @@ These are starting points, to be tuned by experiment.
 
 - Opens with a menu to choose human play, watch an AI model, train, or exit.
 - Starts and controls the available modes from one application.
+- Training will open a setup screen for the model folder name and recommended
+  run settings, then a responsive progress screen; training work must not block
+  drawing or input.
 - Choosing human play opens settings for board width/height (8-40), obstacles,
   target obstacle density (0-30%), and game speed (3-20 steps/second).
 - The board and snake are previewed before play. Press an arrow key to start;
@@ -173,7 +222,9 @@ These are starting points, to be tuned by experiment.
 
 - Keep a fixed list of seeds and sizes that is never used in training.
 - Compare models on that same list.
-- Report average and best fill share, and win rate.
+- Report average fill share and score, win rate, and best result. Fill share is
+  the fraction of cells reachable at the start that are occupied by the snake
+  at episode end.
 
 ## Project structure
 
