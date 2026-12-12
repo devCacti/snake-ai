@@ -4,6 +4,7 @@
 #include <torch/mps.h>
 #include <torch/serialize.h>
 #include <torch/torch.h>
+#include <c10/core/InferenceMode.h>
 
 #include <algorithm>
 #include <array>
@@ -63,11 +64,15 @@ struct ActorCriticImpl : torch::nn::Module {
 
   std::pair<torch::Tensor, torch::Tensor> forward(
       const torch::Tensor& grid, const torch::Tensor& features) {
-    auto encoded = torch::relu(first_->forward(grid));
-    encoded = torch::relu(second_->forward(encoded));
-    encoded = torch::relu(third_->forward(encoded));
+    auto encoded = first_->forward(grid);
+    torch::relu_(encoded);
+    encoded = second_->forward(encoded);
+    torch::relu_(encoded);
+    encoded = third_->forward(encoded);
+    torch::relu_(encoded);
     encoded = torch::flatten(encoded, 1);
-    auto shared = torch::relu(shared_->forward(torch::cat({encoded, features}, 1)));
+    auto shared = shared_->forward(torch::cat({encoded, features}, 1));
+    torch::relu_(shared);
     return {policy_->forward(shared), value_->forward(shared).squeeze(1)};
   }
 
@@ -179,9 +184,10 @@ DeviceChoice ChooseDevice(Device requested) {
   throw std::invalid_argument("Invalid training device");
 }
 
-template <typename ObservationAt>
+template <typename ObservationAt, typename ActionMaskAt>
 PackedTensorBatch MakePackedTensorBatch(std::size_t count,
                                         ObservationAt observationAt,
+                                        ActionMaskAt actionMaskAt,
                                         const torch::Device& device) {
   const std::int64_t batchSize = static_cast<std::int64_t>(count);
   std::vector<std::uint8_t> grid;
@@ -197,7 +203,7 @@ PackedTensorBatch MakePackedTensorBatch(std::size_t count,
     grid.insert(grid.end(), observation.grid.begin(), observation.grid.end());
     features.insert(features.end(), observation.features.begin(),
                     observation.features.end());
-    for (const bool safe : observation.actionMask) {
+    for (const bool safe : actionMaskAt(index)) {
       masks.push_back(safe ? 1U : 0U);
     }
   }
@@ -240,6 +246,9 @@ TensorBatch MakeTensorBatch(
       [&observations](std::size_t index) -> const snake::env::Observation& {
         return observations[index];
       },
+      [&observations](std::size_t index) -> const auto& {
+        return observations[index].actionMask;
+      },
       device);
   return {packed.grid.to(torch::kFloat32), std::move(packed.features),
           std::move(packed.masks)};
@@ -252,6 +261,12 @@ PackedTensorBatch MakeTransitionBatch(
       [&transitions](std::size_t index)
           -> const snake::env::Observation& {
         return transitions[index].observation;
+      },
+      [&transitions](std::size_t index) {
+        if (!transitions[index].policyValid) {
+          return std::array<bool, snake::env::kActionCount>{true, true, true};
+        }
+        return transitions[index].observation.actionMask;
       },
       device);
 }
@@ -268,7 +283,7 @@ ActionBatch SelectActions(
     ActorCritic& model,
     const std::vector<snake::env::Observation>& observations,
     const torch::Device& device, TrainingRng& rng, bool deterministic) {
-  torch::NoGradGuard noGrad;
+  c10::InferenceMode inferenceMode;
   TensorBatch batch = MakeTensorBatch(observations, device);
   auto [logits, values] = model->forward(batch.grid, batch.features);
   const torch::Tensor probabilities =
@@ -338,7 +353,7 @@ std::vector<float> EvaluateValues(
     ActorCritic& model,
     const std::vector<snake::env::Observation>& observations,
     const torch::Device& device) {
-  torch::NoGradGuard noGrad;
+  c10::InferenceMode inferenceMode;
   auto [unusedLogits, values] = Forward(model, observations, device);
   static_cast<void>(unusedLogits);
   const torch::Tensor cpuValues = values.to(torch::kCPU).contiguous();
@@ -421,22 +436,22 @@ std::string Timestamp() {
 }
 
 RunPaths CreateRunPaths(const TrainingConfig& config) {
-  const fs::path modelRoot = fs::path("checkpoints") / config.modelName;
+  const fs::path modelRoot = fs::path("runs") / config.modelName;
   fs::create_directories(modelRoot);
-  const fs::path runsRoot = fs::path("runs") / config.modelName;
-  fs::create_directories(runsRoot);
+  const fs::path legacyModelRoot =
+      fs::path("checkpoints") / config.modelName;
 
   const std::string baseRunId = Timestamp() + "-seed" +
                                 std::to_string(config.seed);
   std::string runId = baseRunId;
   for (std::uint32_t suffix = 1;
-       fs::exists(runsRoot / runId) || fs::exists(modelRoot / runId); ++suffix) {
+       fs::exists(modelRoot / runId) || fs::exists(legacyModelRoot / runId);
+       ++suffix) {
     runId = baseRunId + "-" + std::to_string(suffix);
   }
-  const fs::path runDirectory = runsRoot / runId;
-  const fs::path checkpointDirectory = modelRoot / runId;
+  const fs::path runDirectory = modelRoot / runId;
+  const fs::path checkpointDirectory = runDirectory;
   fs::create_directories(runDirectory);
-  fs::create_directories(checkpointDirectory);
   return {modelRoot, runDirectory, checkpointDirectory,
           runDirectory / "metrics.csv", runDirectory / "episodes.csv",
           runId};
@@ -558,8 +573,14 @@ void WritePointer(const fs::path& path, const std::string& value) {
   }
 }
 
-fs::path LatestCheckpoint(const fs::path& modelRoot) {
-  std::ifstream input(modelRoot / "latest.txt");
+fs::path LatestCheckpoint(const fs::path& modelRoot,
+                          const fs::path& legacyModelRoot) {
+  fs::path checkpointRoot = modelRoot;
+  if (!fs::exists(checkpointRoot / "latest.txt") &&
+      fs::exists(legacyModelRoot / "latest.txt")) {
+    checkpointRoot = legacyModelRoot;
+  }
+  std::ifstream input(checkpointRoot / "latest.txt");
   std::string relative;
   if (!input || !std::getline(input, relative) || relative.empty()) {
     throw std::runtime_error("No resumable checkpoint exists for this model");
@@ -573,7 +594,7 @@ fs::path LatestCheckpoint(const fs::path& modelRoot) {
       throw std::runtime_error("Checkpoint pointer escapes its model folder");
     }
   }
-  const fs::path checkpoint = modelRoot / relativePath;
+  const fs::path checkpoint = checkpointRoot / relativePath;
   if (!fs::is_regular_file(checkpoint)) {
     throw std::runtime_error("The latest checkpoint file is missing");
   }
@@ -850,7 +871,8 @@ void AppendMetrics(const fs::path& path, const Progress& progress,
          << ',' << progress.evaluationWinRate << ','
          << progress.evaluationFillShare << ','
          << progress.evaluationAverageScore << ',' << progress.bestFillShare
-         << ',' << progress.curriculumStage << ',' << learningRate << '\n';
+         << ',' << progress.curriculumStage << ',' << std::scientific
+         << std::setprecision(6) << learningRate << std::defaultfloat << '\n';
   output.flush();
   if (!output) {
     throw std::runtime_error("Could not flush the training metrics log");
@@ -1150,7 +1172,8 @@ struct TrainingSession::Impl {
 
     ResumeState resume;
     if (config.resumeLatest) {
-      const fs::path checkpoint = LatestCheckpoint(paths.modelRoot);
+      const fs::path checkpoint = LatestCheckpoint(
+          paths.modelRoot, fs::path("checkpoints") / config.modelName);
       resume =
           LoadCheckpoint(checkpoint, model, optimizer, device.device, config);
       rng.setState(resume.rngState);
@@ -1186,6 +1209,8 @@ struct TrainingSession::Impl {
     snake::env::VectorEnvironment environments(environmentConfig);
     const std::size_t rolloutSize =
         config.environmentCount * static_cast<std::size_t>(config.rolloutSteps);
+    std::vector<snake::env::EnvironmentStep> environmentStepResults(
+        config.environmentCount);
     for (std::uint64_t nextIteration = iteration + 1;
          nextIteration <= static_cast<std::uint64_t>(config.totalIterations);
          ++nextIteration) {
@@ -1222,7 +1247,8 @@ struct TrainingSession::Impl {
           transition.policyValid = selected.policyValid[environment];
           transitions.push_back(std::move(transition));
         }
-        const auto steps = environments.step(selected.actions);
+        environments.step(selected.actions, environmentStepResults);
+        const auto& steps = environmentStepResults;
         for (std::size_t environment = 0; environment < steps.size();
              ++environment) {
           Transition& transition = transitions[transitionStart + environment];
@@ -1262,7 +1288,7 @@ struct TrainingSession::Impl {
       std::vector<float> advantages;
       advantages.reserve(transitions.size());
       std::vector<std::int64_t> actions;
-      std::vector<std::int64_t> policyValid;
+      std::vector<float> policyValid;
       std::vector<float> oldLogProbabilities;
       std::vector<float> returns;
       actions.reserve(transitions.size());
@@ -1272,14 +1298,14 @@ struct TrainingSession::Impl {
       for (const Transition& transition : transitions) {
         advantages.push_back(transition.advantage);
         actions.push_back(transition.action);
-        policyValid.push_back(transition.policyValid ? 1 : 0);
+        policyValid.push_back(transition.policyValid ? 1.0F : 0.0F);
         oldLogProbabilities.push_back(transition.oldLogProbability);
         returns.push_back(transition.returnValue);
       }
       PackedTensorBatch rolloutBatch =
           MakeTransitionBatch(transitions, device.device);
       auto actionsTensor = IntTensor(actions, device.device);
-      auto policyValidTensor = IntTensor(policyValid, device.device);
+      auto policyValidTensor = FloatTensor(policyValid, device.device);
       auto oldLogProbabilitiesTensor =
           FloatTensor(oldLogProbabilities, device.device);
       auto returnsTensor = FloatTensor(returns, device.device);
@@ -1299,23 +1325,21 @@ struct TrainingSession::Impl {
             .lr(currentLearningRate);
       }
 
-      std::vector<std::size_t> order(transitions.size());
-      std::iota(order.begin(), order.end(), 0U);
+      std::vector<std::int64_t> order(transitions.size());
+      std::iota(order.begin(), order.end(), std::int64_t{0});
       for (int epoch = 0; epoch < config.ppoEpochs; ++epoch) {
         for (std::size_t index = order.size(); index > 1; --index) {
           std::swap(order[index - 1], order[rng.below(index)]);
         }
+        const auto orderTensor = IntTensor(order, device.device);
         for (std::size_t start = 0; start < order.size();
              start += static_cast<std::size_t>(config.minibatchSize)) {
           const std::size_t end = std::min(
               start + static_cast<std::size_t>(config.minibatchSize),
               order.size());
-          std::vector<std::int64_t> batchIndices;
-          batchIndices.reserve(end - start);
-          for (std::size_t item = start; item < end; ++item) {
-            batchIndices.push_back(static_cast<std::int64_t>(order[item]));
-          }
-          auto batchIndicesTensor = IntTensor(batchIndices, device.device);
+          const auto batchIndicesTensor = orderTensor.narrow(
+              0, static_cast<std::int64_t>(start),
+              static_cast<std::int64_t>(end - start));
           auto batchGrid =
               rolloutBatch.grid.index_select(0, batchIndicesTensor)
                   .to(torch::kFloat32);
@@ -1327,11 +1351,8 @@ struct TrainingSession::Impl {
               model->forward(batchGrid, batchFeatures);
           auto validTensor =
               policyValidTensor.index_select(0, batchIndicesTensor);
-          auto lossMasks = torch::where(
-              validTensor.unsqueeze(1).to(torch::kBool), batchMasks,
-              torch::ones_like(batchMasks));
           auto logProbabilities =
-              torch::log_softmax(logits.masked_fill(~lossMasks, -1.0e9), 1);
+              torch::log_softmax(logits.masked_fill(~batchMasks, -1.0e9), 1);
           auto probabilities = torch::exp(logProbabilities);
           auto batchActionsTensor =
               actionsTensor.index_select(0, batchIndicesTensor);
@@ -1352,15 +1373,14 @@ struct TrainingSession::Impl {
               torch::clamp(ratio, 1.0 - config.clipRange,
                            1.0 + config.clipRange) *
               newAdvantages;
-          const auto validFloat = validTensor.to(torch::kFloat32);
-          const auto validCount = validFloat.sum().clamp_min(1.0);
+          const auto validCount = validTensor.sum().clamp_min(1.0);
           const auto policyLoss =
-              -(torch::minimum(unclipped, clipped) * validFloat).sum() /
+              -(torch::minimum(unclipped, clipped) * validTensor).sum() /
               validCount;
           const auto entropyPerSample =
               -(probabilities * logProbabilities).sum(1);
           const auto entropy =
-              (entropyPerSample * validFloat).sum() / validCount;
+              (entropyPerSample * validTensor).sum() / validCount;
           const auto valueLoss = torch::mse_loss(values, batchReturnsTensor);
           const auto loss = policyLoss +
                             config.valueCoefficient * valueLoss -

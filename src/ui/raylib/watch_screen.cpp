@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cctype>
 #include <exception>
 #include <string>
 #include <utility>
@@ -57,8 +58,30 @@ Rectangle RunRow(int visibleIndex) {
 
 Rectangle ModelButton(int index) {
   const Rectangle panel = Panel();
-  return {panel.x + 356.0F + static_cast<float>(index) * 210.0F,
-          panel.y + panel.height - 98.0F, 196.0F, 38.0F};
+  const int column = index % 2;
+  const int row = index / 2;
+  return {panel.x + 356.0F + static_cast<float>(column) * 210.0F,
+          panel.y + panel.height - 148.0F +
+              static_cast<float>(row) * 48.0F,
+          196.0F, 38.0F};
+}
+
+Rectangle SpeedButton(int direction) {
+  const Rectangle panel = Panel();
+  return {panel.x + 356.0F + (direction < 0 ? 160.0F : 238.0F),
+          panel.y + 318.0F, 34.0F, 30.0F};
+}
+
+Rectangle ModalBounds() {
+  const Rectangle panel = Panel();
+  return {panel.x + (panel.width - 480.0F) / 2.0F,
+          panel.y + (panel.height - 190.0F) / 2.0F, 480.0F, 190.0F};
+}
+
+Rectangle ModalButton(bool confirm) {
+  const Rectangle modal = ModalBounds();
+  return {modal.x + (confirm ? 260.0F : 80.0F), modal.y + 132.0F, 140.0F,
+          36.0F};
 }
 
 Rectangle ChartBounds() {
@@ -150,7 +173,8 @@ void DrawChart(const snake::training::RunAnalytics& analytics, int chart) {
   DrawText(kChartNames[static_cast<std::size_t>(chart)],
            static_cast<int>(bounds.x), static_cast<int>(bounds.y) - 24, 15,
            kAmber);
-  DrawRightText("LEFT / RIGHT CHANGE GRAPH",
+  DrawRightText(chart == 5 ? "LINEAR LEARNING-RATE DECAY"
+                           : "LEFT / RIGHT CHANGE GRAPH",
                 static_cast<int>(bounds.x + bounds.width),
                 static_cast<int>(bounds.y) - 24, 12, kMuted);
 
@@ -177,6 +201,12 @@ void DrawChart(const snake::training::RunAnalytics& analytics, int chart) {
   if (chart == 1 || chart == 2) {
     minimum = std::max(0.0, std::floor(minimum / 10.0) * 10.0);
     maximum = std::min(100.0, std::ceil(maximum / 10.0) * 10.0);
+  } else if (chart == 5) {
+    const double span = maximum - minimum;
+    const double scale = std::max(std::abs(minimum), std::abs(maximum));
+    const double margin = std::max(span * 0.08, scale * 0.08);
+    minimum = std::max(0.0, minimum - margin);
+    maximum += std::max(margin, 1.0e-8);
   } else {
     const double margin = std::max(1.0, (maximum - minimum) * 0.08);
     minimum = std::max(0.0, minimum - margin);
@@ -186,10 +216,16 @@ void DrawChart(const snake::training::RunAnalytics& analytics, int chart) {
     maximum = minimum + 1.0;
   }
   const std::string units = chart == 1 || chart == 2 ? "%" : "";
-  DrawRightText(TextFormat("%.1f%s", maximum, units.c_str()),
+  const char* maximumLabel =
+      chart == 5 ? TextFormat("%.2e", maximum)
+                 : TextFormat("%.1f%s", maximum, units.c_str());
+  const char* minimumLabel =
+      chart == 5 ? TextFormat("%.2e", minimum)
+                 : TextFormat("%.1f%s", minimum, units.c_str());
+  DrawRightText(maximumLabel,
                 static_cast<int>(bounds.x) + 38,
                 static_cast<int>(plot.y) + 3, 10, kMuted);
-  DrawRightText(TextFormat("%.1f%s", minimum, units.c_str()),
+  DrawRightText(minimumLabel,
                 static_cast<int>(bounds.x) + 38,
                 static_cast<int>(plot.y + plot.height) - 10, 10, kMuted);
   for (int line = 1; line < 4; ++line) {
@@ -219,7 +255,9 @@ void DrawChart(const snake::training::RunAnalytics& analytics, int chart) {
                                               analytics.metrics.back().iteration)),
                 static_cast<int>(plot.x + plot.width),
                 static_cast<int>(plot.y + plot.height) + 5, 11, kMuted);
-  DrawText(TextFormat("TRAIN %.1f%s", latestTraining, units.c_str()),
+  DrawText(chart == 5
+               ? TextFormat("TRAIN %.2e", latestTraining)
+               : TextFormat("TRAIN %.1f%s", latestTraining, units.c_str()),
            static_cast<int>(bounds.x), static_cast<int>(bounds.y + bounds.height) + 4,
            12, kPhosphor);
   if (chart <= 2) {
@@ -291,6 +329,95 @@ void WatchScreen::loadAnalytics() {
   analyticsLoaded_ = true;
 }
 
+void WatchScreen::changePlaybackSpeed(int direction) {
+  playbackStepsPerSecond_ =
+      std::clamp(playbackStepsPerSecond_ + direction, 1, 30);
+}
+
+void WatchScreen::updateNameEditor() {
+  if (IsKeyPressed(KEY_ESCAPE)) {
+    editingName_ = false;
+    error_.clear();
+    return;
+  }
+  if (IsKeyPressed(KEY_BACKSPACE) && !nameBuffer_.empty()) {
+    nameBuffer_.pop_back();
+  }
+  for (int character = GetCharPressed(); character > 0;
+       character = GetCharPressed()) {
+    if (character >= 32 && character <= 126 && nameBuffer_.size() < 64) {
+      nameBuffer_.push_back(static_cast<char>(character));
+    }
+  }
+
+  const Vector2 mouse = GetMousePosition();
+  const bool save =
+      IsKeyPressed(KEY_ENTER) ||
+      (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+       CheckCollisionPointRec(mouse, ModalButton(true)));
+  if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+      CheckCollisionPointRec(mouse, ModalButton(false))) {
+    editingName_ = false;
+    error_.clear();
+    return;
+  }
+  if (!save || runs_.empty()) {
+    return;
+  }
+
+  const auto first = std::find_if_not(
+      nameBuffer_.begin(), nameBuffer_.end(),
+      [](unsigned char character) { return std::isspace(character) != 0; });
+  const auto last = std::find_if_not(
+      nameBuffer_.rbegin(), nameBuffer_.rend(),
+      [](unsigned char character) { return std::isspace(character) != 0; })
+                        .base();
+  const std::string displayName =
+      first < last ? std::string(first, last) : std::string{};
+  try {
+    snake::training::renameModelRun(
+        runs_[static_cast<std::size_t>(selectedRun_)], displayName);
+    editingName_ = false;
+    refresh();
+  } catch (const std::exception& exception) {
+    error_ = exception.what();
+  }
+}
+
+void WatchScreen::updateDeleteConfirmation() {
+  const Vector2 mouse = GetMousePosition();
+  if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_N) ||
+      (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+       CheckCollisionPointRec(mouse, ModalButton(false)))) {
+    confirmingDelete_ = false;
+    return;
+  }
+  const bool confirm =
+      IsKeyPressed(KEY_Y) || IsKeyPressed(KEY_ENTER) ||
+      (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+       CheckCollisionPointRec(mouse, ModalButton(true)));
+  if (!confirm || runs_.empty()) {
+    return;
+  }
+
+  const int deletedIndex = selectedRun_;
+  try {
+    snake::training::deleteModelRun(
+        runs_[static_cast<std::size_t>(selectedRun_)]);
+    confirmingDelete_ = false;
+    runs_.clear();
+    initialized_ = false;
+    refresh();
+    if (!runs_.empty()) {
+      selectRun(std::min(deletedIndex, static_cast<int>(runs_.size()) - 1));
+    }
+    error_.clear();
+  } catch (const std::exception& exception) {
+    confirmingDelete_ = false;
+    error_ = exception.what();
+  }
+}
+
 WatchScreenAction WatchScreen::watch(
     snake::training::CheckpointKind checkpoint) {
   if (runs_.empty()) {
@@ -301,7 +428,8 @@ WatchScreenAction WatchScreen::watch(
     const auto& run = runs_[static_cast<std::size_t>(selectedRun_)];
     snake::training::checkpointPath(run, checkpoint);
     error_.clear();
-    return {WatchScreenActionKind::WatchCheckpoint, run, checkpoint};
+    return {WatchScreenActionKind::WatchCheckpoint, run, checkpoint,
+            playbackStepsPerSecond_};
   } catch (const std::exception& exception) {
     error_ = exception.what();
     return {};
@@ -311,6 +439,14 @@ WatchScreenAction WatchScreen::watch(
 WatchScreenAction WatchScreen::Update() {
   if (!initialized_) {
     refresh();
+  }
+  if (editingName_) {
+    updateNameEditor();
+    return {};
+  }
+  if (confirmingDelete_) {
+    updateDeleteConfirmation();
+    return {};
   }
   if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) {
     return {WatchScreenActionKind::Back};
@@ -340,6 +476,23 @@ WatchScreenAction WatchScreen::Update() {
                        static_cast<int>(kChartNames.size());
     }
   } else {
+    if (!runs_.empty() && IsKeyPressed(KEY_N)) {
+      nameBuffer_ = runs_[static_cast<std::size_t>(selectedRun_)].displayName;
+      editingName_ = true;
+      error_.clear();
+      return {};
+    }
+    if (!runs_.empty() && IsKeyPressed(KEY_D)) {
+      confirmingDelete_ = true;
+      error_.clear();
+      return {};
+    }
+    if (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD)) {
+      changePlaybackSpeed(1);
+    } else if (IsKeyPressed(KEY_MINUS) ||
+               IsKeyPressed(KEY_KP_SUBTRACT)) {
+      changePlaybackSpeed(-1);
+    }
     if (IsKeyPressed(KEY_B)) {
       return watch(snake::training::CheckpointKind::Best);
     }
@@ -374,6 +527,13 @@ WatchScreenAction WatchScreen::Update() {
     }
   }
   if (selectedTab_ == 0) {
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+        CheckCollisionPointRec(mouse, SpeedButton(-1))) {
+      changePlaybackSpeed(-1);
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+               CheckCollisionPointRec(mouse, SpeedButton(1))) {
+      changePlaybackSpeed(1);
+    }
     const float wheel = GetMouseWheelMove();
     if (wheel != 0.0F) {
       const int movement = -static_cast<int>(wheel);
@@ -382,13 +542,27 @@ WatchScreenAction WatchScreen::Update() {
           std::max(0, static_cast<int>(runs_.size()) - kVisibleRuns));
       selectRun(selectedRun_ + movement);
     }
-    for (int button = 0; button < 2; ++button) {
+    for (int button = 0; button < 4; ++button) {
       if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT) ||
           !CheckCollisionPointRec(mouse, ModelButton(button))) {
         continue;
       }
-      return watch(button == 0 ? snake::training::CheckpointKind::Best
-                               : snake::training::CheckpointKind::Latest);
+      if (button < 2) {
+        return watch(button == 0 ? snake::training::CheckpointKind::Best
+                                 : snake::training::CheckpointKind::Latest);
+      }
+      if (runs_.empty()) {
+        break;
+      }
+      if (button == 2) {
+        nameBuffer_ =
+            runs_[static_cast<std::size_t>(selectedRun_)].displayName;
+        editingName_ = true;
+      } else {
+        confirmingDelete_ = true;
+      }
+      error_.clear();
+      return {};
     }
   } else {
     loadAnalytics();
@@ -469,17 +643,37 @@ void WatchScreen::Draw() const {
                                     run.latestIteration)),
                detailX, static_cast<int>(panel.y) + 268, 14,
                run.latestCheckpoint.empty() ? kMuted : kText);
-      for (int buttonIndex = 0; buttonIndex < 2; ++buttonIndex) {
+      DrawText("START SPEED", detailX, static_cast<int>(panel.y) + 326, 13,
+               kText);
+      DrawText(TextFormat("%d ticks/sec", playbackStepsPerSecond_),
+               detailX + 68, static_cast<int>(panel.y) + 326, 13, kPhosphor);
+      for (int direction : {-1, 1}) {
+        const Rectangle speedButton = SpeedButton(direction);
+        DrawRectangleRec(speedButton, kRowSelected);
+        DrawRectangleLinesEx(speedButton, 1.0F, kPhosphor);
+        DrawText(direction < 0 ? "-" : "+",
+                 static_cast<int>(speedButton.x) + 13,
+                 static_cast<int>(speedButton.y) + 6, 18, kText);
+      }
+      DrawText("Set playback speed here; adjust again with UP/DOWN while watching.",
+               detailX, static_cast<int>(panel.y) + 357, 11, kMuted);
+      constexpr std::array<const char*, 4> buttonLabels{
+          "WATCH BEST  [B]", "WATCH LATEST  [L]", "RENAME RUN  [N]",
+          "DELETE RUN  [D]"};
+      for (int buttonIndex = 0; buttonIndex < 4; ++buttonIndex) {
         const Rectangle button = ModelButton(buttonIndex);
-        const bool available = buttonIndex == 0
-                                   ? !run.bestCheckpoint.empty()
-                                   : !run.latestCheckpoint.empty();
+        const bool available =
+            buttonIndex == 0 ? !run.bestCheckpoint.empty()
+                             : buttonIndex == 1
+                                   ? !run.latestCheckpoint.empty()
+                                   : true;
         DrawRectangleRec(button, available ? kRowSelected : kFrame);
         DrawRectangleLinesEx(button, 1.0F,
-                             available ? kPhosphor : kBorder);
-        DrawText(buttonIndex == 0 ? "WATCH BEST  [B]" : "WATCH LATEST  [L]",
+                             buttonIndex == 3 ? kError
+                                              : available ? kPhosphor : kBorder);
+        DrawText(buttonLabels[static_cast<std::size_t>(buttonIndex)],
                  static_cast<int>(button.x) + 12,
-                 static_cast<int>(button.y) + 12, 13,
+                 static_cast<int>(button.y) + 12, 12,
                  available ? kText : kMuted);
       }
       DrawText("Press R to rescan model folders.",
@@ -531,9 +725,59 @@ void WatchScreen::Draw() const {
              kError);
   }
   DrawText(selectedTab_ == 0
-               ? "UP/DOWN SELECT RUN   B WATCH BEST   L WATCH LATEST   TAB STATS   ESC BACK"
+               ? "UP/DOWN SELECT   +/- SPEED   B/L WATCH   N RENAME   D DELETE   TAB STATS   ESC BACK"
                : "UP/DOWN SELECT RUN   LEFT/RIGHT GRAPH   TAB MODELS   R REFRESH   ESC BACK",
            static_cast<int>(panel.x) + 22, footerY, 11, kAmber);
+
+  if (editingName_ || confirmingDelete_) {
+    const Rectangle modal = ModalBounds();
+    DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(),
+                  Color{0, 0, 0, 190});
+    DrawRectangleRec(modal, kFrame);
+    DrawRectangleLinesEx(modal, 1.0F, kPhosphor);
+    if (editingName_) {
+      DrawText("RENAME RUN", static_cast<int>(modal.x) + 22,
+               static_cast<int>(modal.y) + 18, 18, kPhosphor);
+      DrawRectangle(static_cast<int>(modal.x) + 22,
+                    static_cast<int>(modal.y) + 58, 436, 40, kBackground);
+      DrawRectangleLinesEx(
+          {modal.x + 22.0F, modal.y + 58.0F, 436.0F, 40.0F}, 1.0F, kBorder);
+      DrawText(nameBuffer_.c_str(), static_cast<int>(modal.x) + 32,
+               static_cast<int>(modal.y) + 70, 15, kText);
+      DrawText("1-64 ASCII characters. Enter saves; Esc cancels.",
+               static_cast<int>(modal.x) + 22,
+               static_cast<int>(modal.y) + 108, 11, kMuted);
+    } else {
+      DrawText("DELETE RUN?", static_cast<int>(modal.x) + 22,
+               static_cast<int>(modal.y) + 18, 18, kError);
+      DrawText(runs_.empty()
+                   ? "This run is no longer available."
+                   : runs_[static_cast<std::size_t>(selectedRun_)]
+                         .displayName.c_str(),
+               static_cast<int>(modal.x) + 22,
+               static_cast<int>(modal.y) + 58, 15, kText);
+      DrawText("This permanently removes its checkpoints and telemetry.",
+               static_cast<int>(modal.x) + 22,
+               static_cast<int>(modal.y) + 84, 11, kMuted);
+      DrawText("Y confirms; N or Esc cancels.",
+               static_cast<int>(modal.x) + 22,
+               static_cast<int>(modal.y) + 105, 11, kMuted);
+    }
+    for (bool confirm : {false, true}) {
+      const Rectangle button = ModalButton(confirm);
+      const bool destructive = confirmingDelete_ && confirm;
+      DrawRectangleRec(button, destructive ? kError : kRowSelected);
+      DrawRectangleLinesEx(button, 1.0F, destructive ? kError : kPhosphor);
+      DrawText(confirm ? (editingName_ ? "SAVE" : "DELETE")
+                       : "CANCEL",
+               static_cast<int>(button.x) + 42,
+               static_cast<int>(button.y) + 11, 12, kText);
+    }
+    if (!error_.empty()) {
+      DrawText(error_.c_str(), static_cast<int>(modal.x) + 22,
+               static_cast<int>(modal.y) + 116, 10, kError);
+    }
+  }
 }
 
 void WatchScreen::setError(std::string error) {

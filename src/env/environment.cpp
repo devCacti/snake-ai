@@ -238,11 +238,20 @@ const std::vector<Observation>& VectorEnvironment::observations() const noexcept
 
 std::vector<EnvironmentStep> VectorEnvironment::step(
     std::span<const game::Action> actions) {
+  std::vector<EnvironmentStep> results(games_.size());
+  step(actions, results);
+  return results;
+}
+
+void VectorEnvironment::step(std::span<const game::Action> actions,
+                             std::span<EnvironmentStep> results) {
   if (actions.size() != games_.size()) {
     throw std::invalid_argument("One action is required for every environment");
   }
-
-  std::vector<EnvironmentStep> results(games_.size());
+  if (results.size() != games_.size()) {
+    throw std::invalid_argument(
+        "One result slot is required for every environment");
+  }
   for (std::size_t index = 0; index < games_.size(); ++index) {
     const Observation& current = observations_[index];
     const bool anySafe = std::any_of(current.actionMask.begin(),
@@ -304,7 +313,6 @@ std::vector<EnvironmentStep> VectorEnvironment::step(
       observations_[index] = observe(games_[index]);
     }
   }
-  return results;
 }
 
 game::GameConfig VectorEnvironment::makeGameConfig(

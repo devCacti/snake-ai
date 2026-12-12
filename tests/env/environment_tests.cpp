@@ -111,6 +111,11 @@ void TestVectorEnvironmentAndTerminalRewards() {
   const auto first = environments.step(actions);
   Require(!first[0].done && !first[1].done,
           "Safe moves should advance both parallel games");
+  std::vector<snake::env::EnvironmentStep> reusedResults(2);
+  reusedResults.front().episode = snake::env::EpisodeSummary{};
+  environments.step(actions, reusedResults);
+  Require(!reusedResults[0].done && !reusedResults[0].episode.has_value(),
+          "Reused result slots should be overwritten for each environment step");
   Require(environments.observations().size() == 2,
           "The next observation batch should retain its configured size");
 

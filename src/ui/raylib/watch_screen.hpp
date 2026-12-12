@@ -18,6 +18,7 @@ struct WatchScreenAction {
   snake::training::ModelRunInfo run;
   snake::training::CheckpointKind checkpoint =
       snake::training::CheckpointKind::Best;
+  int stepsPerSecond = 6;
 };
 
 class WatchScreen {
@@ -30,6 +31,9 @@ class WatchScreen {
   void refresh();
   void selectRun(int index);
   void loadAnalytics();
+  void updateNameEditor();
+  void updateDeleteConfirmation();
+  void changePlaybackSpeed(int direction);
   WatchScreenAction watch(snake::training::CheckpointKind checkpoint);
 
   std::vector<snake::training::ModelRunInfo> runs_;
@@ -38,8 +42,12 @@ class WatchScreen {
   int firstVisibleRun_ = 0;
   int selectedTab_ = 0;
   int selectedChart_ = 0;
+  int playbackStepsPerSecond_ = 6;
   bool initialized_ = false;
   bool analyticsLoaded_ = false;
+  bool editingName_ = false;
+  bool confirmingDelete_ = false;
+  std::string nameBuffer_;
   std::string error_;
 };
 

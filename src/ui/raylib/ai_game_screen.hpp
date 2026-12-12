@@ -18,6 +18,7 @@ class AiGameScreen {
  public:
   bool start(const snake::training::ModelRunInfo& run,
              snake::training::CheckpointKind checkpoint,
+             int stepsPerSecond,
              std::string& error);
   AiGameAction Update();
   void Draw() const;
