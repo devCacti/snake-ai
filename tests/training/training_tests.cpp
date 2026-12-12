@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -85,13 +86,15 @@ void TestTrainingAndResume() {
             ("The training smoke run failed: " + firstProgress.error).c_str());
     Require(firstProgress.iteration == 1 && firstProgress.environmentSteps == 16,
             "One rollout should report its iteration and environment steps");
-    Require(fs::exists(fs::path("checkpoints") / config.modelName / "latest.txt"),
+    Require(fs::exists(fs::path("runs") / config.modelName / "latest.txt"),
             "Training should publish a resumable checkpoint pointer");
     const auto modelRuns = snake::training::discoverModelRuns(
         fs::path("checkpoints"), fs::path("runs"));
     Require(modelRuns.size() == 1 &&
                 modelRuns.front().displayName == config.modelName &&
-                !modelRuns.front().trainedAtUtc.empty(),
+                !modelRuns.front().trainedAtUtc.empty() &&
+                modelRuns.front().checkpointDirectory ==
+                    modelRuns.front().runDirectory,
             "Training should publish discoverable run metadata");
     Require(modelRuns.front().bestIteration == 1 &&
                 modelRuns.front().latestIteration == 1,
@@ -101,6 +104,41 @@ void TestTrainingAndResume() {
         snake::training::loadRunAnalytics(modelRuns.front());
     Require(analytics.metricRows == 1 && analytics.totalEpisodes > 0,
             "Run analytics should read metric and episode CSV records");
+    Require(analytics.metrics.front().learningRate > 0.0,
+            "The metrics log should retain learning-rate precision");
+
+    const fs::path metricsPath = modelRuns.front().runDirectory / "metrics.csv";
+    std::string metricsHeader;
+    std::string metricsRow;
+    {
+      std::ifstream metrics(metricsPath);
+      Require(static_cast<bool>(std::getline(metrics, metricsHeader)) &&
+                  static_cast<bool>(std::getline(metrics, metricsRow)),
+              "The training metrics log should contain a data row");
+    }
+    const std::size_t learningRateSeparator = metricsRow.find_last_of(',');
+    Require(learningRateSeparator != std::string::npos,
+            "The training metrics row should include its learning rate");
+    Require(metricsRow.substr(learningRateSeparator + 1).find('e') !=
+                std::string::npos,
+            "Learning rates should be written in scientific notation");
+    metricsRow.replace(learningRateSeparator + 1, std::string::npos, "0.000");
+    {
+      std::ofstream metrics(metricsPath, std::ios::trunc);
+      metrics << metricsHeader << '\n' << metricsRow << '\n';
+    }
+    const auto legacyAnalytics =
+        snake::training::loadRunAnalytics(modelRuns.front());
+    Require(std::abs(legacyAnalytics.metrics.front().learningRate -
+                     config.learningRate) < 1.0e-10,
+            "Rounded legacy learning rates should be reconstructed from config");
+
+    snake::training::renameModelRun(modelRuns.front(), "Readable smoke run");
+    const auto renamedRuns = snake::training::discoverModelRuns(
+        fs::path("checkpoints"), fs::path("runs"));
+    Require(renamedRuns.size() == 1 &&
+                renamedRuns.front().displayName == "Readable smoke run",
+            "Run names should persist in the run metadata");
 
     snake::training::CheckpointPolicy policy(
         modelRuns.front().latestCheckpoint, snake::training::Device::CPU);
@@ -138,6 +176,41 @@ void TestTrainingAndResume() {
                 legacyRun->trainedAtUtc == "2024-01-01T12:00:00Z" &&
                 legacyRun->boardWidth == 12,
             "The model browser should discover runs created before model.info");
+    snake::training::renameModelRun(*legacyRun, "Renamed legacy run");
+    const auto renamedLegacyRuns = snake::training::discoverModelRuns(
+        fs::path("checkpoints"), fs::path("runs"));
+    const auto renamedLegacy = std::find_if(
+        renamedLegacyRuns.begin(), renamedLegacyRuns.end(),
+        [](const auto& run) { return run.modelName == "legacy-model"; });
+    Require(renamedLegacy != renamedLegacyRuns.end() &&
+                renamedLegacy->displayName == "Renamed legacy run",
+            "Renaming a split legacy run should preserve its metadata");
+    snake::training::deleteModelRun(*renamedLegacy);
+    Require(!fs::exists(legacyCheckpointDirectory) &&
+                !fs::exists(legacyRunDirectory),
+            "Deleting a legacy run should remove both folders");
+    Require(!fs::exists(legacyCheckpointDirectory.parent_path()) &&
+                !fs::exists(legacyRunDirectory.parent_path()),
+            "Deleting the final run should remove empty model directories");
+    const auto afterLegacyDelete = snake::training::discoverModelRuns(
+        fs::path("checkpoints"), fs::path("runs"));
+    Require(std::none_of(afterLegacyDelete.begin(), afterLegacyDelete.end(),
+                         [](const auto& run) {
+                           return run.modelName == "legacy-model";
+                         }),
+            "Deleted legacy runs should no longer be discoverable");
+
+    const std::string legacyResumeId = "legacy-resume-copy";
+    const fs::path legacyResumeDirectory =
+        fs::path("checkpoints") / config.modelName / legacyResumeId;
+    fs::create_directories(legacyResumeDirectory);
+    fs::copy_file(modelRuns.front().latestCheckpoint,
+                  legacyResumeDirectory / "checkpoint-1.pt");
+    std::ofstream(legacyResumeDirectory / "latest.txt")
+        << "checkpoint-1.pt\n";
+    std::ofstream(fs::path("checkpoints") / config.modelName / "latest.txt")
+        << legacyResumeId << "/checkpoint-1.pt\n";
+    fs::remove(fs::path("runs") / config.modelName / "latest.txt");
 
     config.totalIterations = 2;
     config.resumeLatest = true;
@@ -154,6 +227,40 @@ void TestTrainingAndResume() {
             "Resume should continue the iteration and environment-step counters");
     Require(fs::exists(fs::path("runs") / config.modelName),
             "Each training run should have a metrics directory");
+    const auto runsAfterResume = snake::training::discoverModelRuns(
+        fs::path("checkpoints"), fs::path("runs"));
+    const auto legacyResumeRun = std::find_if(
+        runsAfterResume.begin(), runsAfterResume.end(),
+        [&legacyResumeId](const auto& run) {
+          return run.runId == legacyResumeId;
+        });
+    Require(legacyResumeRun != runsAfterResume.end(),
+            "Legacy split checkpoints should remain discoverable");
+    snake::training::deleteModelRun(*legacyResumeRun);
+    const auto remainingRuns = snake::training::discoverModelRuns(
+        fs::path("checkpoints"), fs::path("runs"));
+    Require(remainingRuns.size() == 2,
+            "A resumed training session should create a separate unified run");
+    const auto resumedModelRun = std::find_if(
+        remainingRuns.begin(), remainingRuns.end(),
+        [&modelRuns](const auto& run) {
+          return run.runId != modelRuns.front().runId;
+        });
+    Require(resumedModelRun != remainingRuns.end(),
+            "The resumed run should have a discoverable checkpoint");
+    snake::training::deleteModelRun(*resumedModelRun);
+    std::string globalLatest;
+    {
+      std::ifstream pointer(fs::path("runs") / config.modelName / "latest.txt");
+      Require(static_cast<bool>(std::getline(pointer, globalLatest)) &&
+                  globalLatest.starts_with(modelRuns.front().runId + "/"),
+              "Deleting the latest run should point resume to a remaining run");
+    }
+    snake::training::deleteModelRun(modelRuns.front());
+    Require(!fs::exists(modelRuns.front().runDirectory),
+            "Deleting a unified run should remove checkpoints and telemetry");
+    Require(!fs::exists(fs::path("runs") / config.modelName),
+            "Deleting the final run should remove its empty model folder");
   } catch (const std::exception&) {
     fs::current_path(originalDirectory);
     fs::remove_all(temporaryDirectory);

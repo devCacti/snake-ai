@@ -11,6 +11,7 @@ namespace snake::ui {
 
 bool AiGameScreen::start(const snake::training::ModelRunInfo& run,
                          snake::training::CheckpointKind checkpoint,
+                         int stepsPerSecond,
                          std::string& error) {
   try {
     policy_.emplace(snake::training::checkpointPath(run, checkpoint),
@@ -22,7 +23,7 @@ bool AiGameScreen::start(const snake::training::ModelRunInfo& run,
       gameSeed_ ^= character;
       gameSeed_ *= 1099511628211ULL;
     }
-    stepsPerSecond_ = 6;
+    stepsPerSecond_ = std::clamp(stepsPerSecond, 1, 30);
     paused_ = false;
     resetGame();
     error.clear();

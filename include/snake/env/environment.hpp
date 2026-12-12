@@ -99,6 +99,8 @@ class VectorEnvironment {
   // Advance one action per environment. Completed games are reset before this
   // returns, so observations() is ready for the next batched policy call.
   std::vector<EnvironmentStep> step(std::span<const game::Action> actions);
+  void step(std::span<const game::Action> actions,
+            std::span<EnvironmentStep> results);
 
  private:
   game::GameConfig makeGameConfig(std::size_t environmentIndex);

@@ -99,7 +99,7 @@ int main() {
                   trainingConfig.initialSnakeLength;
             }
           }
-          if (aiGameScreen.start(testRun, checkpoint, trainingTestError)) {
+          if (aiGameScreen.start(testRun, checkpoint, 6, trainingTestError)) {
             viewerReturnScreen = Screen::TrainingProgress;
             screen = Screen::AiGame;
           }
@@ -225,7 +225,8 @@ int main() {
         } else if (action.kind ==
                    snake::ui::WatchScreenActionKind::WatchCheckpoint) {
           std::string error;
-          if (aiGameScreen.start(action.run, action.checkpoint, error)) {
+          if (aiGameScreen.start(action.run, action.checkpoint,
+                                 action.stepsPerSecond, error)) {
             viewerReturnScreen = Screen::WatchAI;
             screen = Screen::AiGame;
           } else {

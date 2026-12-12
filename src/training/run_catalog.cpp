@@ -1,8 +1,10 @@
 #include "snake/training/run_catalog.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -41,6 +43,171 @@ Properties ReadProperties(const fs::path& path) {
                              path.string());
   }
   return properties;
+}
+
+void WriteProperties(const fs::path& path, const Properties& properties) {
+  const fs::path temporary = path.string() + ".tmp";
+  {
+    std::ofstream output(temporary, std::ios::trunc);
+    if (!output) {
+      throw std::runtime_error("Could not write run metadata: " +
+                               temporary.string());
+    }
+    for (const auto& [key, value] : properties) {
+      output << key << '=' << value << '\n';
+    }
+    output.flush();
+    if (!output) {
+      throw std::runtime_error("Could not flush run metadata: " +
+                               temporary.string());
+    }
+  }
+  std::error_code error;
+  fs::rename(temporary, path, error);
+  if (error) {
+    fs::remove(path, error);
+    error.clear();
+    fs::rename(temporary, path, error);
+    if (error) {
+      throw fs::filesystem_error("Could not update run metadata", temporary,
+                                 path, error);
+    }
+  }
+}
+
+void RemoveRunDirectory(const fs::path& path, const std::string& modelName,
+                        const std::string& runId) {
+  if (path.empty()) {
+    return;
+  }
+  if (path.filename() != runId ||
+      path.parent_path().filename() != modelName ||
+      modelName.empty() || runId.empty() ||
+      fs::path(modelName).filename() != modelName ||
+      fs::path(runId).filename() != runId) {
+    throw std::invalid_argument("Run directory is outside its expected folder");
+  }
+  std::error_code error;
+  const fs::file_status status = fs::symlink_status(path, error);
+  if (error == std::errc::no_such_file_or_directory ||
+      status.type() == fs::file_type::not_found) {
+    return;
+  }
+  if (error) {
+    throw fs::filesystem_error("Could not inspect run directory", path, error);
+  }
+  if (fs::is_symlink(status) || !fs::is_directory(status)) {
+    throw std::runtime_error("Run path is not a regular directory: " +
+                             path.string());
+  }
+  fs::remove_all(path);
+}
+
+fs::path ResolvePointer(const fs::path& directory, const char* pointerName);
+
+void WritePointer(const fs::path& path, const std::string& value) {
+  const fs::path temporary = path.string() + ".tmp";
+  {
+    std::ofstream output(temporary, std::ios::trunc);
+    if (!output) {
+      throw std::runtime_error("Could not write checkpoint pointer: " +
+                               temporary.string());
+    }
+    output << value << '\n';
+    output.flush();
+    if (!output) {
+      throw std::runtime_error("Could not flush checkpoint pointer: " +
+                               temporary.string());
+    }
+  }
+  std::error_code error;
+  fs::rename(temporary, path, error);
+  if (error) {
+    fs::remove(path, error);
+    error.clear();
+    fs::rename(temporary, path, error);
+    if (error) {
+      throw fs::filesystem_error("Could not update checkpoint pointer",
+                                 temporary, path, error);
+    }
+  }
+}
+
+void UpdateGlobalLatestPointer(const fs::path& modelRoot,
+                               const std::string& removedRunId) {
+  const fs::path pointerPath = modelRoot / "latest.txt";
+  if (!fs::exists(pointerPath)) {
+    return;
+  }
+  std::ifstream input(pointerPath);
+  std::string current;
+  if (!input || !std::getline(input, current) || current.empty()) {
+    throw std::runtime_error("Could not read model latest pointer: " +
+                             pointerPath.string());
+  }
+  const fs::path relative(current);
+  if (relative.is_absolute() || relative.begin() == relative.end()) {
+    throw std::runtime_error("Invalid model latest pointer: " +
+                             pointerPath.string());
+  }
+  for (const fs::path& component : relative) {
+    if (component == "..") {
+      throw std::runtime_error("Model latest pointer escapes its folder: " +
+                               pointerPath.string());
+    }
+  }
+  if (*relative.begin() != removedRunId) {
+    return;
+  }
+
+  std::vector<fs::directory_entry> candidates;
+  for (const fs::directory_entry& entry : fs::directory_iterator(modelRoot)) {
+    if (entry.is_directory() &&
+        entry.path().filename() != removedRunId &&
+        fs::exists(entry.path() / "latest.txt")) {
+      candidates.push_back(entry);
+    }
+  }
+  std::sort(candidates.begin(), candidates.end(),
+            [](const fs::directory_entry& left,
+               const fs::directory_entry& right) {
+              return left.path().filename().string() >
+                     right.path().filename().string();
+            });
+  if (!candidates.empty()) {
+    const fs::path checkpoint =
+        ResolvePointer(candidates.front().path(), "latest.txt");
+    WritePointer(pointerPath,
+                 (candidates.front().path().filename() /
+                  checkpoint.filename())
+                     .generic_string());
+    return;
+  }
+  fs::remove(pointerPath);
+}
+
+void RemoveEmptyModelRoot(const fs::path& modelRoot,
+                          const std::string& modelName) {
+  if (modelRoot.filename() != modelName) {
+    throw std::invalid_argument("Model directory is outside its expected root");
+  }
+  std::error_code error;
+  const fs::file_status status = fs::symlink_status(modelRoot, error);
+  if (error == std::errc::no_such_file_or_directory ||
+      status.type() == fs::file_type::not_found) {
+    return;
+  }
+  if (error) {
+    throw fs::filesystem_error("Could not inspect model directory", modelRoot,
+                               error);
+  }
+  if (fs::is_symlink(status) || !fs::is_directory(status)) {
+    throw std::runtime_error("Model path is not a regular directory: " +
+                             modelRoot.string());
+  }
+  if (fs::is_empty(modelRoot)) {
+    fs::remove(modelRoot);
+  }
 }
 
 std::string Property(const Properties& properties, const std::string& key,
@@ -277,30 +444,41 @@ void ThinMetricSamples(std::vector<MetricSample>& samples,
 std::vector<ModelRunInfo> discoverModelRuns(const fs::path& checkpointsRoot,
                                             const fs::path& runsRoot) {
   std::vector<ModelRunInfo> runs;
-  if (!fs::exists(checkpointsRoot)) {
-    return runs;
-  }
-  if (!fs::is_directory(checkpointsRoot)) {
-    throw std::runtime_error("Checkpoint root is not a directory: " +
-                             checkpointsRoot.string());
-  }
-  for (const fs::directory_entry& modelEntry :
-       fs::directory_iterator(checkpointsRoot)) {
-    if (!modelEntry.is_directory()) {
-      continue;
+  std::set<std::string> seenRuns;
+  const auto scanRoot = [&](const fs::path& root) {
+    if (!fs::exists(root)) {
+      return;
     }
-    for (const fs::directory_entry& runEntry :
-         fs::directory_iterator(modelEntry.path())) {
-      if (!runEntry.is_directory()) {
+    const fs::file_status rootStatus = fs::symlink_status(root);
+    if (fs::is_symlink(rootStatus) || !fs::is_directory(rootStatus)) {
+      throw std::runtime_error("Run root is not a directory: " + root.string());
+    }
+    for (const fs::directory_entry& modelEntry :
+         fs::directory_iterator(root)) {
+      if (modelEntry.is_symlink() || !modelEntry.is_directory()) {
         continue;
       }
-      const fs::path directory = runEntry.path();
-      if (!fs::exists(directory / "best.txt") &&
-          !fs::exists(directory / "latest.txt")) {
-        continue;
+      for (const fs::directory_entry& runEntry :
+           fs::directory_iterator(modelEntry.path())) {
+        if (runEntry.is_symlink() || !runEntry.is_directory()) {
+          continue;
+        }
+        const fs::path directory = runEntry.path();
+        if (!fs::exists(directory / "best.txt") &&
+            !fs::exists(directory / "latest.txt")) {
+          continue;
+        }
+        const std::string key = modelEntry.path().filename().string() + "/" +
+                                directory.filename().string();
+        if (seenRuns.insert(key).second) {
+          runs.push_back(ReadRun(modelEntry.path(), directory, runsRoot));
+        }
       }
-      runs.push_back(ReadRun(modelEntry.path(), directory, runsRoot));
     }
+  };
+  scanRoot(checkpointsRoot);
+  if (checkpointsRoot.lexically_normal() != runsRoot.lexically_normal()) {
+    scanRoot(runsRoot);
   }
   std::sort(runs.begin(), runs.end(),
             [](const ModelRunInfo& left, const ModelRunInfo& right) {
@@ -327,8 +505,66 @@ fs::path checkpointPath(const ModelRunInfo& run, CheckpointKind kind) {
   return path;
 }
 
+void renameModelRun(const ModelRunInfo& run,
+                    const std::string& displayName) {
+  if (displayName.empty() ||
+      std::all_of(displayName.begin(), displayName.end(),
+                  [](unsigned char character) {
+                    return std::isspace(character) != 0;
+                  }) ||
+      displayName.size() > 64 ||
+      std::any_of(displayName.begin(), displayName.end(),
+                  [](unsigned char character) {
+                    return character < 32 || character == 127;
+                  })) {
+    throw std::invalid_argument(
+        "Run name must contain 1-64 printable characters");
+  }
+  Properties properties;
+  const fs::path metadataPath = run.checkpointDirectory / "model.info";
+  const fs::path configPath = run.runDirectory / "config.txt";
+  if (fs::is_regular_file(metadataPath)) {
+    properties = ReadProperties(metadataPath);
+  } else if (fs::is_regular_file(configPath)) {
+    properties = ReadProperties(configPath);
+  }
+  properties.insert_or_assign("display_name", displayName);
+  WriteProperties(metadataPath, properties);
+}
+
+void deleteModelRun(const ModelRunInfo& run) {
+  const fs::path runModelRoot = run.runDirectory.parent_path();
+  const fs::path checkpointModelRoot = run.checkpointDirectory.parent_path();
+  UpdateGlobalLatestPointer(runModelRoot, run.runId);
+  if (checkpointModelRoot != runModelRoot) {
+    UpdateGlobalLatestPointer(checkpointModelRoot, run.runId);
+  }
+  RemoveRunDirectory(run.runDirectory, run.modelName, run.runId);
+  if (run.checkpointDirectory != run.runDirectory) {
+    RemoveRunDirectory(run.checkpointDirectory, run.modelName, run.runId);
+  }
+  RemoveEmptyModelRoot(runModelRoot, run.modelName);
+  if (checkpointModelRoot != runModelRoot) {
+    RemoveEmptyModelRoot(checkpointModelRoot, run.modelName);
+  }
+}
+
 RunAnalytics loadRunAnalytics(const ModelRunInfo& run) {
   RunAnalytics analytics;
+  double configuredLearningRate = 0.0;
+  std::uint64_t configuredIterations = 0;
+  const fs::path configPath = run.runDirectory / "config.txt";
+  if (fs::is_regular_file(configPath)) {
+    const Properties config = ReadProperties(configPath);
+    const auto learningRate = config.find("learning_rate");
+    const auto totalIterations = config.find("total_iterations");
+    if (learningRate != config.end() && totalIterations != config.end()) {
+      configuredLearningRate =
+          Number(learningRate->second, "learning_rate");
+      configuredIterations =
+          UnsignedNumber(totalIterations->second, "total_iterations");
+    }
+  }
   const fs::path metricsPath = run.runDirectory / "metrics.csv";
   std::ifstream metrics(metricsPath);
   if (!metrics) {
@@ -387,6 +623,13 @@ RunAnalytics loadRunAnalytics(const ModelRunInfo& run) {
         Number(Field(row, evaluationFillColumn), "evaluation_fill_share"),
         Number(Field(row, learningRateColumn), "learning_rate"),
     };
+    if (sample.learningRate == 0.0 && sample.iteration > 0 &&
+        configuredLearningRate > 0.0 && configuredIterations > 0) {
+      const double progress = std::min(
+          1.0, static_cast<double>(sample.iteration - 1) /
+                   static_cast<double>(configuredIterations));
+      sample.learningRate = configuredLearningRate * (1.0 - progress);
+    }
     lastSample = sample;
     if (analytics.metricRows % stride == 0) {
       analytics.metrics.push_back(sample);

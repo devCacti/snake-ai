@@ -39,6 +39,8 @@ std::vector<ModelRunInfo> discoverModelRuns(
 
 std::filesystem::path checkpointPath(const ModelRunInfo& run,
                                      CheckpointKind kind);
+void renameModelRun(const ModelRunInfo& run, const std::string& displayName);
+void deleteModelRun(const ModelRunInfo& run);
 
 struct MetricSample {
   std::uint64_t iteration = 0;

@@ -82,7 +82,7 @@ constexpr std::array<const char*, kPpoSettingsCount> kPpoDescriptions{
     "Channels in the three convolution layers that encode local board geometry.",
     "Width of the shared layer feeding the policy and value output heads.",
     "How many shuffled passes PPO makes over each collected rollout.",
-    "Transitions per optimizer step; smaller batches mean more optimizer steps.",
+    "Larger batches reduce optimizer overhead but change gradient noise.",
     "Optimizer step size; overly large values can destabilize policy updates.",
     "Reward discount: higher values give more weight to distant outcomes.",
     "GAE bias/variance tradeoff for estimating advantages.",

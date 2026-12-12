@@ -24,7 +24,7 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 |---|---|
 | Language | C++20 |
 | Machine learning | LibTorch (PyTorch C++ API) |
-| Build | CMake (3.22+), Ninja |
+| Build | CMake (3.22+); Visual Studio 2022 on Windows |
 | Editor | VS Code with C/C++ and CMake Tools |
 | Graphical UI | raylib (retro terminal-inspired) |
 | Version control | Git, private GitHub repository |
@@ -36,7 +36,9 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 | M5 MacBook Air | MPS (Metal) | Coding and short test runs. No fan, so long runs will likely throttle. |
 | Desktop, GTX 1660 (assumed Windows) | CUDA | Long training runs. |
 
-- Windows needs MSVC (Visual Studio Build Tools), not MinGW, plus an NVIDIA driver and the CUDA Toolkit matching the LibTorch build. Install raylib with its CMake package discoverable by CMake.
+- Windows needs the MSVC compiler from Visual Studio 2022 Build Tools, raylib,
+  and LibTorch. CUDA is optional; the CPU LibTorch package is enough to build
+  and run the trainer on CPU.
 - macOS needs the Xcode command line tools, CMake, Ninja, raylib, and libomp. Install raylib with `brew install raylib`.
 - LibTorch lives outside the repository: `~/libtorch` (Mac), `C:\libtorch` (Windows).
 - Use Release builds.
@@ -62,20 +64,119 @@ ctest --test-dir build --output-on-failure
 ./build/snake_app
 ```
 
-### Windows (PowerShell)
+### Windows 10/11 x64 (PowerShell)
 
-With MSVC, raylib, and LibTorch available to CMake:
+The following starts from a Windows machine with no development tools
+installed. Use the x64 MSVC toolchain; MinGW is not supported by this setup.
+
+#### 1. Install Git, CMake, and the MSVC C++ build tools
+
+Install:
+
+- [Git for Windows](https://git-scm.com/download/win).
+- [CMake 3.22 or newer](https://cmake.org/download/). In the installer, add
+  CMake to `PATH` (for all users or the current user).
+- [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022).
+  In Visual Studio Installer, select **Desktop development with C++** and
+  include the MSVC v143 x64/x86 build tools, a Windows 10 or 11 SDK, and the
+  C++ CMake tools. Visual Studio Community with the same workload also works.
+
+Restart PowerShell after installation, then check:
 
 ```powershell
-cmake -S . -B build -DSNAKE_LIBTORCH_DIR="C:\libtorch"
+git --version
+cmake --version
+```
+
+#### 2. Install raylib with vcpkg
+
+Open PowerShell and bootstrap Microsoft's C++ package manager. These commands
+clone vcpkg to `C:\vcpkg`, then build and install the x64 raylib package:
+
+```powershell
+git clone https://github.com/microsoft/vcpkg.git C:\vcpkg
+& C:\vcpkg\bootstrap-vcpkg.bat
+& C:\vcpkg\vcpkg.exe install raylib:x64-windows
+```
+
+See the [vcpkg getting-started guide](https://learn.microsoft.com/vcpkg/get_started/get-started)
+if bootstrapping reports a missing compiler or SDK.
+
+#### 3. Download and extract LibTorch
+
+Follow the [official LibTorch C++ installation guide](https://pytorch.org/cppdocs/installing.html)
+to download a Windows x64 **Release** archive. Choose the CPU package for the
+simplest setup; it builds and runs without an NVIDIA GPU. Extract the archive
+so this file exists:
+
+```text
+C:\libtorch\share\cmake\Torch\TorchConfig.cmake
+```
+
+If the archive extracts into a nested `libtorch` folder, move that folder to
+`C:\libtorch` or update `SNAKE_LIBTORCH_DIR` in the configure command below.
+
+CUDA is optional. To train on an NVIDIA GPU, choose a CUDA-enabled LibTorch
+package compatible with the installed NVIDIA driver and GPU. Follow the
+requirements shown for that package by PyTorch; do not install a separate CUDA
+toolkit unless those requirements or another project you use call for it.
+This project uses LibTorch's prebuilt C++ libraries and does not compile custom
+CUDA kernels.
+
+#### 4. Clone and build the project
+
+Clone the repository (you need access if it is private), or open PowerShell in
+an existing checkout:
+
+```powershell
+git clone https://github.com/devCacti/snake-ai.git
+Set-Location snake-ai
+```
+
+Configure with the Visual Studio 2022 x64 generator. The vcpkg toolchain makes
+raylib discoverable, and `SNAKE_LIBTORCH_DIR` points CMake to LibTorch:
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
+  -DVCPKG_TARGET_TRIPLET=x64-windows `
+  -DSNAKE_LIBTORCH_DIR=C:/libtorch
 cmake --build build --config Release --parallel
+$env:PATH = "C:\libtorch\lib;$env:PATH"
 ctest --test-dir build -C Release --output-on-failure
+```
+
+If LibTorch is installed elsewhere, replace `C:/libtorch` with its actual path.
+When changing dependency paths or generators, remove only the generated
+`build` directory before configuring again, or use a new build directory.
+
+#### 5. Run the app
+
+Make LibTorch's runtime DLLs discoverable in this PowerShell window, then start
+the app:
+
+```powershell
+$env:PATH = "C:\libtorch\lib;$env:PATH"
 .\build\Release\snake_app.exe
 ```
 
 The app opens to the main menu. **Play Snake** opens the human-game settings;
 **Watch AI** browses saved model runs, watches best/latest checkpoints, and
 opens run statistics; **Train AI** opens training configuration and progress.
+
+#### Troubleshooting
+
+- **`raylibConfig.cmake` or `raylib` not found:** confirm raylib installation
+  completed, then configure with the vcpkg toolchain file shown above.
+- **`TorchConfig.cmake` not found:** check that
+  `C:\libtorch\share\cmake\Torch\TorchConfig.cmake` exists and that
+  `-DSNAKE_LIBTORCH_DIR` points to the directory containing `share`.
+- **Compiler or Windows SDK not found:** use the Visual Studio Installer to
+  add the **Desktop development with C++** workload and a Windows SDK, then
+  rerun CMake configuration.
+- **A LibTorch DLL is missing when launching:** set `PATH` as above, and check
+  that the LibTorch archive matches the selected Windows architecture and
+  configuration.
 
 ## Architecture
 
@@ -165,6 +266,14 @@ evaluation rather than by training reward alone.
   minibatch to float for the network. Benchmark CPU and available accelerators
   instead of assuming GPU/MPS is always faster, and bound environment count
   and rollout size to the machine's memory.
+- The default PPO minibatch is 256, giving each rollout many optimizer updates
+  rather than prioritizing large-batch throughput. Larger minibatches change
+  gradient noise, so compare them using held-out evaluation. Evaluations use
+  64 fixed-seed games by default to make win-rate and curriculum decisions less
+  noisy. The displayed
+  environment-steps/second rate includes rollout collection and PPO updates,
+  but excludes evaluation and checkpoint writing; it is not raw game-simulation
+  throughput.
 - Curriculum: begin with a smaller empty board, then the selected empty board,
   add the configured obstacle density, and finally vary starting snake length.
   Retain one simpler case for every three current-difficulty games, and advance
@@ -186,10 +295,10 @@ evaluation rather than by training reward alone.
   Torch CPU threads, rollout length, update count, board/difficulty settings,
   network widths, PPO hyperparameters, reward values, evaluation cadence, and
   checkpoint cadence are editable and initialized to recommended defaults.
-  Store each run under `checkpoints/<model-name>/<run-id>/` and its metrics
-  under `runs/<model-name>/<run-id>/`; reject unsafe names and avoid silently
-  overwriting an existing run. Selecting a setting shows a short explanation
-  in the help strip at the bottom of the screen.
+  Store each run's checkpoint files, metadata, configuration, and telemetry
+  together under `runs/<model-name>/<run-id>/`; reject unsafe model folder
+  names and avoid silently overwriting an existing run. Selecting a setting
+  shows a short explanation in the help strip at the bottom of the screen.
 - Save `latest` periodically and retain the best held-out checkpoint. Include
   model/observation versions, PPO and curriculum settings, optimizer state,
   progress counters, and RNG state so interrupted training can resume. Per-
@@ -198,16 +307,23 @@ evaluation rather than by training reward alone.
   boundary. Write checkpoints atomically
   and load tensors through a portable device path so CUDA/MPS/CPU runs can
   exchange models.
-- Each checkpoint run folder contains `model.info` with its display name,
-  creation time, device, model shape, and training-board settings. The Watch AI
-  browser lists runs and exposes their best and latest saved checkpoints.
+- Each run folder contains `model.info` with its display name, creation time,
+  device, model shape, and training-board settings. The Watch AI browser lists
+  runs, lets the user rename or delete a run, and exposes its best and latest
+  saved checkpoints. Existing runs using separate `checkpoints/` and `runs/`
+  folders remain discoverable and resumable.
 - The training progress screen can open either saved checkpoint in a separate
   CPU inference viewer without sharing the live training model. Return to the
   progress screen to continue monitoring training.
-- The Watch AI **Training Stats** tab plots score, win rate, fill share,
-  reward, throughput, and learning rate from `metrics.csv`; it also summarizes
-  episode outcomes from `episodes.csv`. Large metric histories are downsampled
-  for display while episode aggregates are streamed across the full log.
+- The Watch AI model tab lets the user choose a starting playback speed from
+  1 to 30 ticks per second; speed remains adjustable during playback. Its
+  **Training Stats** tab plots score, win rate, fill share, reward, throughput,
+  and learning rate from `metrics.csv`; learning rates are recorded with
+  sufficient precision and shown in scientific notation. Older rounded logs
+  recover learning-rate values from their configuration when possible. It also
+  summarizes episode outcomes from `episodes.csv`. Large metric histories are
+  downsampled for display while episode aggregates are streamed across the full
+  log.
 
 ## Random maps
 
@@ -264,8 +380,8 @@ evaluation rather than by training reward alone.
 
 ## Project structure
 
-This is the intended layout as the project grows. Add folders when their code is
-needed; the layout describes responsibilities, not files that already exist.
+This is the current source layout. Generated run data and build output are
+created locally and are not committed.
 
 ```
 snake-ai/
@@ -274,13 +390,10 @@ snake-ai/
 ├── include/
 │   └── snake/
 │       ├── game/
-│       ├── application/
-│       ├── ai/
-│       └── env/
+│       ├── env/
+│       └── training/
 ├── src/
 │   ├── game/
-│   ├── application/
-│   ├── ai/
 │   ├── env/
 │   ├── training/
 │   └── ui/
@@ -290,11 +403,10 @@ snake-ai/
 │       └── main.cpp
 ├── tests/
 │   ├── game/
-│   ├── application/
-│   └── env/
-├── maps/
-├── checkpoints/
+│   ├── env/
+│   └── training/
 ├── runs/
+│   └── <model-name>/<run-id>/
 └── build/
 ```
 
@@ -305,36 +417,31 @@ snake-ai/
   `src/`.
 - `src/game/` implements the board, snake, food, obstacles, game rules, and
   reproducible map generation. It must not depend on raylib or LibTorch.
-- `src/application/` coordinates game sessions and application-level actions,
-  such as starting a game and applying a player's move.
-- `src/ai/` contains observations used by the policy, the neural network,
-  inference, PPO, and model checkpoint loading and saving.
 - `src/env/` adapts game instances into training environments, builds
-  observations, and manages batches of parallel games.
-- `src/training/` contains the training loop, curriculum, metrics, and
-  evaluation orchestration.
+  observations, and manages batches of games.
+- `src/training/` contains the policy, training loop, curriculum, checkpoint
+  handling, metrics, and evaluation orchestration.
 - `src/ui/raylib/` handles menus, drawing, and keyboard or mouse input. It
   translates user input into game actions; it does not implement game rules.
-- `apps/app/` contains the single graphical program's entry point. Its menu
-  will launch human play, AI viewing, or training modes without requiring a
-  separate app for each.
+- `apps/app/` contains the graphical program's entry point and connects its
+  human-play, AI-viewing, and training modes.
 - `tests/` holds automated tests, grouped by the component they exercise.
-- `cmake/` is for reusable CMake helpers if the root build file needs them.
 
 ### Data and generated files
 
-- `maps/` holds example or user-created map files.
-- `checkpoints/` holds generated model checkpoints. Keep these out of Git.
-- `runs/` holds generated training logs, such as CSV metrics. Keep these out of
-  Git.
+- `runs/<model-name>/<run-id>/` contains `model.info`, `config.txt`, checkpoint
+  files and pointers, and CSV telemetry. Keep this generated data out of Git.
+- Older installations may still have checkpoints under
+  `checkpoints/<model-name>/<run-id>/`; these remain readable, but new runs use
+  the unified `runs/` layout.
 - `build/` holds compiler and CMake output. Keep it out of Git.
 
 Keep the game library independent of UI and machine-learning dependencies.
 The app links the UI and the modes it offers; tests and the game library should
 not need to link raylib unnecessarily.
 
-`.gitignore` excludes `build/`, `.DS_Store`, `checkpoints/`, `runs/`, and
-`*.pt`. Models move between machines by cloud drive or USB.
+`.gitignore` excludes `build/`, `.DS_Store`, legacy `checkpoints/`, `runs/`,
+and `*.pt`. Models move between machines by cloud drive or USB.
 
 ## Roadmap
 

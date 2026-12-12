@@ -392,31 +392,35 @@ void Game::collectReachableFreeCells() {
   visitedCells_[headIndex] = visitGeneration_;
   floodFillQueue_.push_back(headIndex);
 
-  constexpr std::array<int, 4> kDeltaX{0, 1, 0, -1};
-  constexpr std::array<int, 4> kDeltaY{-1, 0, 1, 0};
+  const std::size_t width = static_cast<std::size_t>(config_.width);
+  const std::size_t cellCount =
+      width * static_cast<std::size_t>(config_.height);
   for (std::size_t cursor = 0; cursor < floodFillQueue_.size(); ++cursor) {
     const std::size_t currentIndex = floodFillQueue_[cursor];
     if (freeCellIndices_[currentIndex] != kNotFree) {
       reachableFreeCells_.push_back(currentIndex);
     }
 
-    const int x = static_cast<int>(currentIndex %
-                                   static_cast<std::size_t>(config_.width));
-    const int y = static_cast<int>(currentIndex /
-                                   static_cast<std::size_t>(config_.width));
-    for (std::size_t direction = 0; direction < kDeltaX.size(); ++direction) {
-      const Position neighbor{x + kDeltaX[direction], y + kDeltaY[direction]};
-      if (!isInside(neighbor)) {
-        continue;
-      }
-
-      const std::size_t neighborIndex = indexOf(neighbor);
+    const std::size_t x = currentIndex % width;
+    const auto visit = [&](std::size_t neighborIndex) {
       if (visitedCells_[neighborIndex] == visitGeneration_ ||
           obstacleCells_[neighborIndex] != 0 || snakeCells_[neighborIndex] != 0) {
-        continue;
+        return;
       }
       visitedCells_[neighborIndex] = visitGeneration_;
       floodFillQueue_.push_back(neighborIndex);
+    };
+    if (currentIndex >= width) {
+      visit(currentIndex - width);
+    }
+    if (x + 1U < width) {
+      visit(currentIndex + 1U);
+    }
+    if (currentIndex + width < cellCount) {
+      visit(currentIndex + width);
+    }
+    if (x > 0) {
+      visit(currentIndex - 1U);
     }
   }
 }

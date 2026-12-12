@@ -55,7 +55,7 @@ struct TrainingConfig {
   float lossReward = -1.0F;
   float winBonus = 5.0F;
   int evaluationInterval = 10;
-  int evaluationEpisodes = 16;
+  int evaluationEpisodes = 64;
   int checkpointInterval = 10;
 };
 
