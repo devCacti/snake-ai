@@ -24,7 +24,7 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 |---|---|
 | Language | C++20 |
 | Machine learning | LibTorch (PyTorch C++ API) |
-| Build | CMake (3.22+), Ninja |
+| Build | CMake (3.22+); Visual Studio 2022 on Windows |
 | Editor | VS Code with C/C++ and CMake Tools |
 | Graphical UI | raylib (retro terminal-inspired) |
 | Version control | Git, private GitHub repository |
@@ -36,7 +36,9 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 | M5 MacBook Air | MPS (Metal) | Coding and short test runs. No fan, so long runs will likely throttle. |
 | Desktop, GTX 1660 (assumed Windows) | CUDA | Long training runs. |
 
-- Windows needs MSVC (Visual Studio Build Tools), not MinGW, plus an NVIDIA driver and the CUDA Toolkit matching the LibTorch build. Install raylib with its CMake package discoverable by CMake.
+- Windows needs the MSVC compiler from Visual Studio 2022 Build Tools, raylib,
+  and LibTorch. CUDA is optional; the CPU LibTorch package is enough to build
+  and run the trainer on CPU.
 - macOS needs the Xcode command line tools, CMake, Ninja, raylib, and libomp. Install raylib with `brew install raylib`.
 - LibTorch lives outside the repository: `~/libtorch` (Mac), `C:\libtorch` (Windows).
 - Use Release builds.
@@ -62,20 +64,119 @@ ctest --test-dir build --output-on-failure
 ./build/snake_app
 ```
 
-### Windows (PowerShell)
+### Windows 10/11 x64 (PowerShell)
 
-With MSVC, raylib, and LibTorch available to CMake:
+The following starts from a Windows machine with no development tools
+installed. Use the x64 MSVC toolchain; MinGW is not supported by this setup.
+
+#### 1. Install Git, CMake, and the MSVC C++ build tools
+
+Install:
+
+- [Git for Windows](https://git-scm.com/download/win).
+- [CMake 3.22 or newer](https://cmake.org/download/). In the installer, add
+  CMake to `PATH` (for all users or the current user).
+- [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022).
+  In Visual Studio Installer, select **Desktop development with C++** and
+  include the MSVC v143 x64/x86 build tools, a Windows 10 or 11 SDK, and the
+  C++ CMake tools. Visual Studio Community with the same workload also works.
+
+Restart PowerShell after installation, then check:
 
 ```powershell
-cmake -S . -B build -DSNAKE_LIBTORCH_DIR="C:\libtorch"
+git --version
+cmake --version
+```
+
+#### 2. Install raylib with vcpkg
+
+Open PowerShell and bootstrap Microsoft's C++ package manager. These commands
+clone vcpkg to `C:\vcpkg`, then build and install the x64 raylib package:
+
+```powershell
+git clone https://github.com/microsoft/vcpkg.git C:\vcpkg
+& C:\vcpkg\bootstrap-vcpkg.bat
+& C:\vcpkg\vcpkg.exe install raylib:x64-windows
+```
+
+See the [vcpkg getting-started guide](https://learn.microsoft.com/vcpkg/get_started/get-started)
+if bootstrapping reports a missing compiler or SDK.
+
+#### 3. Download and extract LibTorch
+
+Follow the [official LibTorch C++ installation guide](https://pytorch.org/cppdocs/installing.html)
+to download a Windows x64 **Release** archive. Choose the CPU package for the
+simplest setup; it builds and runs without an NVIDIA GPU. Extract the archive
+so this file exists:
+
+```text
+C:\libtorch\share\cmake\Torch\TorchConfig.cmake
+```
+
+If the archive extracts into a nested `libtorch` folder, move that folder to
+`C:\libtorch` or update `SNAKE_LIBTORCH_DIR` in the configure command below.
+
+CUDA is optional. To train on an NVIDIA GPU, choose a CUDA-enabled LibTorch
+package compatible with the installed NVIDIA driver and GPU. Follow the
+requirements shown for that package by PyTorch; do not install a separate CUDA
+toolkit unless those requirements or another project you use call for it.
+This project uses LibTorch's prebuilt C++ libraries and does not compile custom
+CUDA kernels.
+
+#### 4. Clone and build the project
+
+Clone the repository (you need access if it is private), or open PowerShell in
+an existing checkout:
+
+```powershell
+git clone https://github.com/devCacti/snake-ai.git
+Set-Location snake-ai
+```
+
+Configure with the Visual Studio 2022 x64 generator. The vcpkg toolchain makes
+raylib discoverable, and `SNAKE_LIBTORCH_DIR` points CMake to LibTorch:
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
+  -DVCPKG_TARGET_TRIPLET=x64-windows `
+  -DSNAKE_LIBTORCH_DIR=C:/libtorch
 cmake --build build --config Release --parallel
+$env:PATH = "C:\libtorch\lib;$env:PATH"
 ctest --test-dir build -C Release --output-on-failure
+```
+
+If LibTorch is installed elsewhere, replace `C:/libtorch` with its actual path.
+When changing dependency paths or generators, remove only the generated
+`build` directory before configuring again, or use a new build directory.
+
+#### 5. Run the app
+
+Make LibTorch's runtime DLLs discoverable in this PowerShell window, then start
+the app:
+
+```powershell
+$env:PATH = "C:\libtorch\lib;$env:PATH"
 .\build\Release\snake_app.exe
 ```
 
 The app opens to the main menu. **Play Snake** opens the human-game settings;
 **Watch AI** browses saved model runs, watches best/latest checkpoints, and
 opens run statistics; **Train AI** opens training configuration and progress.
+
+#### Troubleshooting
+
+- **`raylibConfig.cmake` or `raylib` not found:** confirm raylib installation
+  completed, then configure with the vcpkg toolchain file shown above.
+- **`TorchConfig.cmake` not found:** check that
+  `C:\libtorch\share\cmake\Torch\TorchConfig.cmake` exists and that
+  `-DSNAKE_LIBTORCH_DIR` points to the directory containing `share`.
+- **Compiler or Windows SDK not found:** use the Visual Studio Installer to
+  add the **Desktop development with C++** workload and a Windows SDK, then
+  rerun CMake configuration.
+- **A LibTorch DLL is missing when launching:** set `PATH` as above, and check
+  that the LibTorch archive matches the selected Windows architecture and
+  configuration.
 
 ## Architecture
 
