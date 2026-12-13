@@ -236,6 +236,21 @@ const std::vector<Observation>& VectorEnvironment::observations() const noexcept
   return observations_;
 }
 
+const game::GameConfig& VectorEnvironment::gameConfig(
+    std::size_t environment) const {
+  if (environment >= games_.size()) {
+    throw std::out_of_range("Environment index is out of range");
+  }
+  return games_[environment].config();
+}
+
+void VectorEnvironment::resetEnvironment(std::size_t environment) {
+  if (environment >= games_.size()) {
+    throw std::out_of_range("Environment index is out of range");
+  }
+  reset(environment);
+}
+
 std::vector<EnvironmentStep> VectorEnvironment::step(
     std::span<const game::Action> actions) {
   std::vector<EnvironmentStep> results(games_.size());

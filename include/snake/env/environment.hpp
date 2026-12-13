@@ -95,6 +95,10 @@ class VectorEnvironment {
 
   std::size_t size() const noexcept;
   const std::vector<Observation>& observations() const noexcept;
+  const game::GameConfig& gameConfig(std::size_t environment) const;
+
+  // Regenerate one slot with the same seeded curriculum rules used by step().
+  void resetEnvironment(std::size_t environment);
 
   // Advance one action per environment. Completed games are reset before this
   // returns, so observations() is ready for the next batched policy call.

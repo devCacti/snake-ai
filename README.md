@@ -33,7 +33,7 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 
 | Machine | Backend | Use |
 |---|---|---|
-| M5 MacBook Air | MPS (Metal) | Coding and short test runs. No fan, so long runs will likely throttle. |
+| M5 MacBook Air | Metal (experimental) | Coding and short test runs. No fan, so long runs will likely throttle. |
 | Desktop, GTX 1660 (assumed Windows) | CUDA | Long training runs. |
 
 - Windows needs the MSVC compiler from Visual Studio 2022 Build Tools, raylib,
@@ -43,7 +43,41 @@ Earlier attempts trained for hours and could not complete a 10x10 board.
 - LibTorch lives outside the repository: `~/libtorch` (Mac), `C:\libtorch` (Windows).
 - Use Release builds.
 - Avoid mixed precision at first, because GTX 16-series cards can produce NaN errors with it.
-- Checkpoints must load on both machines.
+- LibTorch checkpoints must load on both machines; Metal checkpoints are Apple-only.
+
+On Apple platforms, the experimental **Metal** device is a separate training
+backend from LibTorch **MPS**. It keeps game simulation, observations, policy
+inference, rollout processing, and PPO updates on Metal. Metal checkpoints use
+the `.metal` format and can be loaded by Watch AI on Apple platforms, but are
+not compatible with the LibTorch CPU, MPS, or CUDA checkpoint formats and
+cannot be used on Windows.
+
+Metal remains experimental. A training iteration now encodes rollout,
+inference, capture, simulation, reward calculation, GAE, and all PPO minibatches
+into one shared MPS command buffer. This removes the explicit per-step and
+per-minibatch submissions and waits. MPSGraph may still commit and continue
+internally. The CPU still encodes each step and minibatch and handles
+terminal-environment readback/reset at the iteration boundary; the GPU does not
+autonomously schedule the training iteration. Compute indirect-command-buffer
+execution faulted or crashed on the development Mac, so it is not used as a
+GPU-side command scheduler.
+
+The end-to-end Release benchmark compares CPU, LibTorch MPS, and Metal using
+the project defaults (64 environments, 128 rollout steps, four PPO epochs, and
+the default network sizes); the rate includes rollout and PPO work for one
+steady-state iteration. Earlier measurements were taken with curriculum
+disabled and do not match the project defaults; they should not be used as a
+valid comparison. After encoding the full iteration into one shared command
+buffer, one run measured 1,890 CPU, 10,615 MPS, and 9,324 Metal environment
+steps/s. This single run does not establish a speedup over the earlier
+architecture or your existing training rate. Run
+`./build/snake_training_throughput_benchmarks` to compare the backends under
+the benchmark configuration, or use your actual training settings for a
+meaningful comparison. The simulation-only benchmark (512 environments on
+40x40 boards for 128 fixed actions) measured about 78,400 steps/s on Metal
+versus 169,600 on CPU. Terminal games are reset at the rollout boundary rather
+than immediately, so their environments do not contribute samples for the
+remainder of that rollout.
 
 ## Build and run
 
@@ -258,14 +292,13 @@ evaluation rather than by training reward alone.
   perform a small fixed number of minibatch epochs with clipped policy loss,
   value loss, entropy regularization, and gradient clipping. Start with
   conservative, documented hyperparameters and tune against held-out results.
-- Simulate environments on CPU and batch policy inference and optimizer work
-  on the selected backend. The current bounded batch is sequential CPU
-  simulation, not a set of parallel training processes. Keep rollout storage
-  fixed-size; retain grid observations as bytes, pack the rollout once, and
-  gather PPO minibatches from that packed batch. Convert only each selected
-  minibatch to float for the network. Benchmark CPU and available accelerators
-  instead of assuming GPU/MPS is always faster, and bound environment count
-  and rollout size to the machine's memory.
+- The LibTorch CPU, MPS, and CUDA paths simulate environments sequentially on
+  CPU, then batch policy and optimizer work on the selected backend. The
+  experimental Apple Metal path also runs simulation and rollout processing on
+  Metal. Keep rollout storage fixed-size; retain grid observations as bytes,
+  pack the rollout once, and gather PPO minibatches from that packed batch.
+  Benchmark CPU and available accelerators instead of assuming a GPU is always
+  faster, and bound environment count and rollout size to the machine's memory.
 - The default PPO minibatch is 256, giving each rollout many optimizer updates
   rather than prioritizing large-batch throughput. Larger minibatches change
   gradient noise, so compare them using held-out evaluation. Evaluations use

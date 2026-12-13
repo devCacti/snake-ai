@@ -28,6 +28,13 @@
 
 #include "snake/env/environment.hpp"
 
+#if defined(__APPLE__)
+#include "metal_backend.hpp"
+#include "metal_ppo_graph.hpp"
+#include "metal_policy.hpp"
+#include "metal_rollout.hpp"
+#endif
+
 namespace snake::training {
 namespace {
 
@@ -180,6 +187,9 @@ DeviceChoice ChooseDevice(Device requested) {
         throw std::runtime_error("MPS was selected but LibTorch reports it unavailable");
       }
       return {torch::Device(torch::kMPS), "MPS"};
+    case Device::Metal:
+      throw std::runtime_error(
+          "The GPU-resident Metal training path is not available yet");
   }
   throw std::invalid_argument("Invalid training device");
 }
@@ -657,6 +667,7 @@ struct ResumeState {
   int curriculumStage = 0;
   int successfulEvaluations = 0;
   double bestFillShare = 0.0;
+  std::vector<std::uint64_t> policyRandomStates;
 };
 
 ResumeState LoadCheckpoint(const fs::path& path, ActorCritic& model,
@@ -936,14 +947,248 @@ EvaluationResult Evaluate(ActorCritic& model, const TrainingConfig& config,
           std::move(episodes)};
 }
 
+#if defined(__APPLE__)
+metal::PPOConfig MakeMetalPPOConfig(const TrainingConfig& config,
+                                    std::size_t batchSize) {
+  metal::PPOConfig result;
+  result.batchSize = batchSize;
+  result.convolutionWidth = static_cast<std::size_t>(config.convolutionWidth);
+  result.hiddenSize = static_cast<std::size_t>(config.hiddenSize);
+  result.learningRate = static_cast<float>(config.learningRate);
+  result.clipRange = static_cast<float>(config.clipRange);
+  result.valueCoefficient = static_cast<float>(config.valueCoefficient);
+  result.entropyCoefficient = static_cast<float>(config.entropyCoefficient);
+  return result;
+}
+
+std::vector<snake::game::GameConfig> CurrentGameConfigs(
+    const snake::env::VectorEnvironment& environments) {
+  std::vector<snake::game::GameConfig> result;
+  result.reserve(environments.size());
+  for (std::size_t index = 0; index < environments.size(); ++index) {
+    result.push_back(environments.gameConfig(index));
+  }
+  return result;
+}
+
+std::size_t InitialReachableCells(const snake::game::GameConfig& config) {
+  const snake::game::Game game(config);
+  return game.state().snake.size() + game.reachableFreeCellCount();
+}
+
+snake::env::EpisodeSummary MetalEpisodeSummary(
+    const snake::game::GameState& state,
+    const snake::game::GameConfig& gameConfig,
+    std::size_t initialReachableCellCount, const TrainingConfig& config) {
+  const bool won = state.status == snake::game::Status::Won;
+  const float foodReward = static_cast<float>(state.score) * config.foodReward;
+  const float terminalReward = won ? config.winBonus : config.lossReward;
+  return {
+      state.score,
+      state.steps,
+      won,
+      initialReachableCellCount == 0
+          ? 0.0F
+          : static_cast<float>(state.snake.size()) /
+                static_cast<float>(initialReachableCellCount),
+      foodReward + terminalReward,
+      foodReward,
+      terminalReward,
+      state.endReason,
+      gameConfig.seed,
+      gameConfig.width,
+      gameConfig.height,
+      gameConfig.obstacles.size(),
+  };
+}
+
+void SaveMetalCheckpoint(
+    const fs::path& path, const fs::path& modelRoot,
+    const fs::path& checkpointDirectory, metal::MetalPPOGraph& graph,
+    const ResumeState& state, bool updateLatest) {
+  graph.saveCheckpoint(path);
+  const fs::path statePath = path.string() + ".state";
+  const fs::path temporary = statePath.string() + ".tmp";
+  {
+    std::ofstream output(temporary, std::ios::trunc);
+    if (!output) {
+      throw std::runtime_error("Could not create Metal checkpoint state");
+    }
+    output << "SNAKE_METAL_STATE_2\n"
+           << state.iteration << '\n'
+           << state.environmentSteps << '\n'
+           << state.completedEpisodes << '\n'
+           << state.rngState << '\n'
+           << state.curriculumStage << '\n'
+           << state.successfulEvaluations << '\n'
+           << std::setprecision(17) << state.bestFillShare << '\n'
+           << state.policyRandomStates.size() << '\n';
+    for (const std::uint64_t randomState : state.policyRandomStates) {
+      output << randomState << '\n';
+    }
+    output.flush();
+    if (!output) {
+      throw std::runtime_error("Could not write Metal checkpoint state");
+    }
+  }
+  std::error_code error;
+  fs::rename(temporary, statePath, error);
+  if (error) {
+    throw fs::filesystem_error("Could not publish Metal checkpoint state",
+                               temporary, statePath, error);
+  }
+  if (updateLatest) {
+    const std::string runRelative =
+        fs::relative(path, modelRoot).generic_string();
+    WritePointer(checkpointDirectory / "latest.txt", path.filename().string());
+    WritePointer(modelRoot / "latest.txt", runRelative);
+  }
+}
+
+ResumeState ReadMetalCheckpointState(const fs::path& path) {
+  std::ifstream input(path.string() + ".state");
+  std::string magic;
+  ResumeState state;
+  if (!(input >> magic >> state.iteration >> state.environmentSteps >>
+        state.completedEpisodes >> state.rngState >> state.curriculumStage >>
+        state.successfulEvaluations >> state.bestFillShare) ||
+      (magic != "SNAKE_METAL_STATE_1" && magic != "SNAKE_METAL_STATE_2")) {
+    throw std::runtime_error(
+        "Metal checkpoint is missing valid trainer state metadata");
+  }
+  if (magic == "SNAKE_METAL_STATE_2") {
+    std::size_t stateCount = 0;
+    if (!(input >> stateCount) || stateCount == 0 || stateCount > 512) {
+      throw std::runtime_error(
+          "Metal checkpoint contains invalid policy RNG state metadata");
+    }
+    state.policyRandomStates.resize(stateCount);
+    for (std::uint64_t& randomState : state.policyRandomStates) {
+      if (!(input >> randomState)) {
+        throw std::runtime_error(
+            "Metal checkpoint has incomplete policy RNG state metadata");
+      }
+    }
+  }
+  std::string trailing;
+  if (input >> trailing) {
+    throw std::runtime_error(
+        "Metal checkpoint trainer state contains trailing data");
+  }
+  return state;
+}
+
+EvaluationResult EvaluateMetal(metal::MetalPPOGraph& policy,
+                               const TrainingConfig& config, int stage) {
+  constexpr std::uint64_t kEvaluationSeed = 0x6a09e667f3bcc909ULL;
+  const std::size_t environmentCount = config.environmentCount;
+  const std::size_t episodeCount =
+      static_cast<std::size_t>(config.evaluationEpisodes);
+  auto environmentConfig = MakeEnvironmentConfig(
+      config, stage, environmentCount,
+      kEvaluationSeed + static_cast<std::uint64_t>(stage), false);
+  snake::env::VectorEnvironment environments(environmentConfig);
+  std::vector<snake::game::GameConfig> gameConfigs =
+      CurrentGameConfigs(environments);
+  std::vector<std::size_t> initialReachable;
+  initialReachable.reserve(environmentCount);
+  for (const auto& gameConfig : gameConfigs) {
+    initialReachable.push_back(InitialReachableCells(gameConfig));
+  }
+  metal::Batch simulator(gameConfigs);
+  metal::PPOBuffers policyBuffers;
+  policyBuffers.logits =
+      policy.allocateSharedBuffer(environmentCount * 3U * sizeof(float));
+  policyBuffers.values =
+      policy.allocateSharedBuffer(environmentCount * sizeof(float));
+
+  std::vector<double> wins;
+  std::vector<double> fillShares;
+  std::vector<double> scores;
+  std::vector<snake::env::EpisodeSummary> episodes;
+  wins.reserve(episodeCount);
+  fillShares.reserve(episodeCount);
+  scores.reserve(episodeCount);
+  episodes.reserve(episodeCount);
+  const std::uint64_t maxStepsPerEpisode =
+      static_cast<std::uint64_t>(4 * config.boardWidth * config.boardHeight +
+                                 4 * (2 * config.boardWidth *
+                                          config.boardHeight +
+                                      5 * config.maximumInitialSnakeLength));
+  std::uint64_t steps = 0;
+  while (episodes.size() < episodeCount &&
+         steps < maxStepsPerEpisode * 4U) {
+    const auto observations = simulator.deviceObservationBuffers();
+    simulator.synchronize();
+    policyBuffers.grid = observations.grids;
+    policyBuffers.features = observations.features;
+    policy.infer(policyBuffers);
+    policy.synchronize();
+    simulator.samplePolicyActions(policyBuffers.logits, true);
+    simulator.enqueueStepFromDeviceActions();
+    const auto results = simulator.waitForStepResults();
+    if (std::any_of(results.begin(), results.end(),
+                    [](const auto& result) { return result.done; })) {
+      const auto states = simulator.states();
+      for (std::size_t index = 0; index < results.size(); ++index) {
+        if (!results[index].done || episodes.size() >= episodeCount) {
+          continue;
+        }
+        const auto episode = MetalEpisodeSummary(
+            states[index], gameConfigs[index], initialReachable[index], config);
+        episodes.push_back(episode);
+        wins.push_back(episode.won ? 1.0 : 0.0);
+        fillShares.push_back(episode.fillShare);
+        scores.push_back(episode.score);
+        environments.resetEnvironment(index);
+        gameConfigs[index] = environments.gameConfig(index);
+        initialReachable[index] = InitialReachableCells(gameConfigs[index]);
+        simulator.reset(index, gameConfigs[index]);
+      }
+    }
+    ++steps;
+  }
+  if (episodes.size() != episodeCount) {
+    throw std::runtime_error(
+        "Metal evaluation did not complete its requested episodes");
+  }
+  return {Average(wins), Average(fillShares), Average(scores),
+          std::move(episodes)};
+}
+#endif
+
 }  // namespace
 
 struct CheckpointPolicy::Impl {
   Impl(const fs::path& checkpoint, Device requestedDevice)
-      : choice(ChooseDevice(requestedDevice)) {
+      : choice(ChooseDevice(requestedDevice == Device::Metal
+                                ? Device::CPU
+                                : requestedDevice)) {
     if (!fs::is_regular_file(checkpoint)) {
       throw std::runtime_error("Checkpoint file does not exist: " +
                                checkpoint.string());
+    }
+
+    std::ifstream checkpointHeader(checkpoint, std::ios::binary);
+    std::array<char, 8> checkpointMagic{};
+    checkpointHeader.read(checkpointMagic.data(), checkpointMagic.size());
+    constexpr std::array<char, 8> metalMagic = {
+        'S', 'N', 'K', 'M', 'T', 'L', '0', '1'};
+    if (checkpointHeader &&
+        checkpointMagic == metalMagic) {
+#if defined(__APPLE__)
+      metalPolicy =
+          std::make_unique<metal::CheckpointPolicy>(checkpoint);
+      savedIterationNumber = metalPolicy->iteration();
+      return;
+#else
+      throw std::runtime_error(
+          "This Metal checkpoint can only be loaded on Apple platforms");
+#endif
+    }
+    if (requestedDevice == Device::Metal) {
+      throw std::runtime_error(
+          "Metal is only supported for checkpoints trained with the Metal backend");
     }
 
     torch::serialize::InputArchive archive;
@@ -988,6 +1233,11 @@ struct CheckpointPolicy::Impl {
   }
 
   game::Action action(const game::Game& game) {
+#if defined(__APPLE__)
+    if (metalPolicy) {
+      return metalPolicy->action(game);
+    }
+#endif
     std::vector<snake::env::Observation> observations;
     observations.push_back(snake::env::observe(game));
     TrainingRng rng(1);
@@ -998,6 +1248,9 @@ struct CheckpointPolicy::Impl {
   ActorCritic model{nullptr};
   DeviceChoice choice;
   std::uint64_t savedIterationNumber = 0;
+#if defined(__APPLE__)
+  std::unique_ptr<metal::CheckpointPolicy> metalPolicy;
+#endif
 };
 
 CheckpointPolicy::CheckpointPolicy(const std::filesystem::path& checkpoint,
@@ -1137,7 +1390,391 @@ struct TrainingSession::Impl {
     }
   }
 
+#if defined(__APPLE__)
+  void executeMetal(const TrainingConfig& config) {
+    if (!metal::available()) {
+      throw std::runtime_error("No Apple Metal device is available");
+    }
+    const auto startedAt = std::chrono::steady_clock::now();
+    const std::string deviceName = "Metal (GPU-resident)";
+    updateProgress([&](Progress& value) {
+      value.deviceName = deviceName;
+      value.message = "Initializing GPU-resident Metal training";
+      value.state = State::Starting;
+    });
+
+    RunPaths paths = CreateRunPaths(config);
+    WriteMetadata(paths.runDirectory / "config.txt", config, deviceName);
+    WriteModelMetadata(paths.checkpointDirectory / "model.info", config,
+                       deviceName, paths.runId);
+    WriteMetricsHeader(paths.metricsFile);
+    WriteEpisodesHeader(paths.episodesFile);
+    std::ofstream episodeLog(paths.episodesFile, std::ios::app);
+    if (!episodeLog) {
+      throw std::runtime_error("Could not open the episode log");
+    }
+    updateProgress([&](Progress& value) { value.runId = paths.runId; });
+
+    const metal::PPOConfig inferenceConfig =
+        MakeMetalPPOConfig(config, config.environmentCount);
+    const metal::PPOConfig trainingConfig =
+        MakeMetalPPOConfig(config, static_cast<std::size_t>(config.minibatchSize));
+    metal::PPOBuffers inferenceBuffers;
+
+    ResumeState resume;
+    fs::path resumeCheckpoint;
+    if (config.resumeLatest) {
+      resumeCheckpoint = LatestCheckpoint(
+          paths.modelRoot, fs::path("checkpoints") / config.modelName);
+      resume = ReadMetalCheckpointState(resumeCheckpoint);
+    }
+    int curriculumStage = config.curriculumEnabled
+                              ? std::clamp(resume.curriculumStage, 0, 3)
+                              : 3;
+    int successfulEvaluations = resume.successfulEvaluations;
+    double bestFillShare = resume.bestFillShare;
+    std::uint64_t iteration = resume.iteration;
+    std::uint64_t environmentSteps = resume.environmentSteps;
+    std::uint64_t completedEpisodes = resume.completedEpisodes;
+    TrainingRng rng(config.seed ^ 0x243f6a8885a308d3ULL);
+
+    auto environmentConfig = MakeEnvironmentConfig(
+        config, curriculumStage, config.environmentCount,
+        config.seed + resume.iteration * 0x9e3779b97f4a7c15ULL, true);
+    snake::env::VectorEnvironment environments(environmentConfig);
+    std::vector<snake::game::GameConfig> gameConfigs =
+        CurrentGameConfigs(environments);
+    std::vector<std::size_t> initialReachable;
+    initialReachable.reserve(config.environmentCount);
+    for (const auto& gameConfig : gameConfigs) {
+      initialReachable.push_back(InitialReachableCells(gameConfig));
+    }
+    metal::Batch simulator(gameConfigs);
+    const metal::DeviceObservationBuffers initialObservations =
+        simulator.deviceObservationBuffers();
+    metal::MetalPPOGraph inferenceGraph(initialObservations.device,
+                                        initialObservations.commandQueue,
+                                        inferenceConfig);
+    metal::MetalPPOGraph trainingGraph(initialObservations.device,
+                                       initialObservations.commandQueue,
+                                       trainingConfig);
+    inferenceBuffers.logits = inferenceGraph.allocateSharedBuffer(
+        config.environmentCount * 3U * sizeof(float));
+    inferenceBuffers.values = inferenceGraph.allocateSharedBuffer(
+        config.environmentCount * sizeof(float));
+    trainingGraph.copyStateTo(inferenceGraph);
+
+    if (config.resumeLatest) {
+      trainingGraph.loadCheckpoint(resumeCheckpoint);
+      trainingGraph.copyStateTo(inferenceGraph);
+      if (!resume.policyRandomStates.empty()) {
+        simulator.restorePolicyRandomStates(resume.policyRandomStates);
+      }
+      rng.setState(resume.rngState);
+      iteration = resume.iteration;
+      environmentSteps = resume.environmentSteps;
+      completedEpisodes = resume.completedEpisodes;
+      bestFillShare = resume.bestFillShare;
+      curriculumStage = config.curriculumEnabled
+                            ? std::clamp(resume.curriculumStage, 0, 3)
+                            : 3;
+      successfulEvaluations = resume.successfulEvaluations;
+    }
+
+    metal::RolloutBuffer rollout(
+        initialObservations.device, initialObservations.commandQueue,
+        config.environmentCount, static_cast<std::size_t>(config.rolloutSteps),
+        static_cast<std::size_t>(config.minibatchSize), config.foodReward,
+        config.lossReward, config.winBonus);
+    const std::size_t rolloutSize =
+        config.environmentCount * static_cast<std::size_t>(config.rolloutSteps);
+    std::vector<snake::env::EpisodeSummary> recentEpisodes;
+    recentEpisodes.reserve(100);
+    updateProgress([&](Progress& value) {
+      value.iteration = iteration;
+      value.environmentSteps = environmentSteps;
+      value.completedEpisodes = completedEpisodes;
+      value.bestFillShare = bestFillShare;
+      value.curriculumStage = curriculumStage;
+      value.message = config.resumeLatest
+                          ? "Resumed Metal model and optimizer"
+                          : "Collecting GPU-resident rollout";
+    });
+
+    for (std::uint64_t nextIteration = iteration + 1;
+         nextIteration <= static_cast<std::uint64_t>(config.totalIterations);
+         ++nextIteration) {
+      waitIfPaused();
+      if (shouldStop()) {
+        break;
+      }
+      const auto iterationStartedAt = std::chrono::steady_clock::now();
+      updateProgress([&](Progress& value) {
+        value.iteration = iteration;
+        value.curriculumStage = curriculumStage;
+        value.message = "Collecting GPU-resident rollout";
+      });
+
+      void* iterationCommandBuffer = simulator.beginCommandBuffer();
+      for (int step = 0; step < config.rolloutSteps; ++step) {
+        const auto observations =
+            simulator.deviceObservationBuffers(iterationCommandBuffer);
+        inferenceBuffers.grid = observations.grids;
+        inferenceBuffers.features = observations.features;
+        inferenceGraph.infer(inferenceBuffers, iterationCommandBuffer);
+        const auto actions =
+            simulator.samplePolicyActions(inferenceBuffers.logits, false,
+                                           iterationCommandBuffer);
+        rollout.captureBeforeStep(static_cast<std::size_t>(step), observations,
+                                  actions, inferenceBuffers.values,
+                                  iterationCommandBuffer);
+        simulator.enqueueStepFromDeviceActions(iterationCommandBuffer);
+        rollout.captureAfterStep(
+            static_cast<std::size_t>(step),
+            simulator.deviceStepResultBuffer().results,
+            iterationCommandBuffer);
+      }
+
+      const auto bootstrapObservations =
+          simulator.deviceObservationBuffers(iterationCommandBuffer);
+      inferenceBuffers.grid = bootstrapObservations.grids;
+      inferenceBuffers.features = bootstrapObservations.features;
+      inferenceGraph.infer(inferenceBuffers, iterationCommandBuffer);
+      updateProgress([](Progress& value) {
+        value.message = "Computing GPU rollout advantages";
+      });
+      rollout.computeAdvantages(static_cast<float>(config.discount),
+                                static_cast<float>(config.gaeLambda),
+                                inferenceBuffers.values,
+                                iterationCommandBuffer);
+
+      environmentSteps += rolloutSize;
+      const double progressFraction =
+          std::min(1.0, static_cast<double>(nextIteration - 1) /
+                           static_cast<double>(config.totalIterations));
+      const double currentLearningRate =
+          config.learningRate * (1.0 - progressFraction);
+      rollout.setLearningRate(static_cast<float>(currentLearningRate));
+      updateProgress([](Progress& value) {
+        value.message = "Updating PPO policy on Metal";
+      });
+
+      std::vector<std::uint32_t> order(rolloutSize);
+      std::iota(order.begin(), order.end(), 0U);
+      for (int epoch = 0; epoch < config.ppoEpochs; ++epoch) {
+        for (std::size_t index = order.size(); index > 1; --index) {
+          std::swap(order[index - 1], order[rng.below(index)]);
+        }
+        for (std::size_t start = 0; start < order.size();
+             start += static_cast<std::size_t>(config.minibatchSize)) {
+          const std::size_t count = std::min(
+              static_cast<std::size_t>(config.minibatchSize),
+              order.size() - start);
+          rollout.gather(
+              std::span<const std::uint32_t>(order.data() + start, count),
+              count, iterationCommandBuffer);
+          trainingGraph.trainStep(rollout.minibatchBuffers(),
+                                  iterationCommandBuffer);
+        }
+      }
+      simulator.commitCommandBuffer(iterationCommandBuffer);
+      inferenceGraph.synchronize(iterationCommandBuffer);
+      trainingGraph.synchronize(iterationCommandBuffer);
+      rollout.synchronize(iterationCommandBuffer);
+
+      const auto terminal = simulator.terminalEnvironments();
+      if (std::any_of(terminal.begin(), terminal.end(),
+                      [](std::uint8_t value) { return value != 0; })) {
+        const auto states = simulator.states();
+        for (std::size_t index = 0; index < terminal.size(); ++index) {
+          if (terminal[index] == 0) {
+            continue;
+          }
+          const auto episode = MetalEpisodeSummary(
+              states[index], gameConfigs[index], initialReachable[index],
+              config);
+          recentEpisodes.push_back(episode);
+          if (recentEpisodes.size() > 100) {
+            recentEpisodes.erase(recentEpisodes.begin());
+          }
+          ++completedEpisodes;
+          AppendEpisode(episodeLog, episode, "training", nextIteration,
+                        curriculumStage);
+          environments.resetEnvironment(index);
+          gameConfigs[index] = environments.gameConfig(index);
+          initialReachable[index] = InitialReachableCells(gameConfigs[index]);
+          simulator.reset(index, gameConfigs[index]);
+        }
+      }
+
+      trainingGraph.copyStateTo(inferenceGraph);
+
+      ++iteration;
+      const auto iterationEndedAt = std::chrono::steady_clock::now();
+      const double iterationSeconds =
+          std::chrono::duration<double>(iterationEndedAt -
+                                        iterationStartedAt)
+              .count();
+      const double stepsPerSecond =
+          iterationSeconds > 0.0
+              ? static_cast<double>(rolloutSize) / iterationSeconds
+              : 0.0;
+      std::vector<double> recentRewards;
+      std::vector<double> recentScores;
+      std::vector<double> recentWins;
+      std::vector<double> recentFillShares;
+      for (const auto& episode : recentEpisodes) {
+        recentRewards.push_back(episode.totalReward);
+        recentScores.push_back(episode.score);
+        recentWins.push_back(episode.won ? 1.0 : 0.0);
+        recentFillShares.push_back(episode.fillShare);
+      }
+      const auto elapsedSeconds = static_cast<std::uint64_t>(
+          std::chrono::duration<double>(iterationEndedAt - startedAt).count());
+      updateProgress([&](Progress& value) {
+        value.iteration = iteration;
+        value.environmentSteps = environmentSteps;
+        value.completedEpisodes = completedEpisodes;
+        value.elapsedSeconds = elapsedSeconds;
+        value.environmentStepsPerSecond = stepsPerSecond;
+        value.recentEpisodeReward = Average(recentRewards);
+        value.recentAverageScore = Average(recentScores);
+        value.recentWinRate = Average(recentWins);
+        value.recentFillShare = Average(recentFillShares);
+        value.curriculumStage = curriculumStage;
+        value.message = "Updating PPO policy on Metal";
+      });
+
+      bool shouldCheckpoint =
+          iteration % static_cast<std::uint64_t>(config.checkpointInterval) == 0;
+      if (iteration % static_cast<std::uint64_t>(config.evaluationInterval) ==
+              0 ||
+          iteration == 1) {
+        updateProgress([](Progress& value) {
+          value.message = "Evaluating Metal policy on fixed seeds";
+        });
+        const EvaluationResult evaluation =
+            EvaluateMetal(inferenceGraph, config, curriculumStage);
+        for (const auto& episode : evaluation.episodes) {
+          AppendEpisode(episodeLog, episode, "evaluation", iteration,
+                        curriculumStage);
+        }
+        updateProgress([&](Progress& value) {
+          value.evaluationWinRate = evaluation.winRate;
+          value.evaluationFillShare = evaluation.fillShare;
+          value.evaluationAverageScore = evaluation.averageScore;
+          value.bestFillShare =
+              std::max(value.bestFillShare, evaluation.fillShare);
+        });
+        const bool improvedEvaluation =
+            evaluation.fillShare > bestFillShare;
+        if (improvedEvaluation) {
+          bestFillShare = evaluation.fillShare;
+          ResumeState bestState{
+              iteration,
+              environmentSteps,
+              completedEpisodes,
+              rng.state(),
+              curriculumStage,
+              successfulEvaluations,
+              bestFillShare,
+          };
+          const fs::path bestPath =
+              paths.checkpointDirectory /
+              ("best-" + std::to_string(iteration) + ".metal");
+          SaveMetalCheckpoint(bestPath, paths.modelRoot,
+                              paths.checkpointDirectory, trainingGraph,
+                              bestState, false);
+          WritePointer(paths.checkpointDirectory / "best.txt",
+                       bestPath.filename().string());
+        }
+        if (config.curriculumEnabled && curriculumStage < 3) {
+          if (evaluation.winRate >= config.curriculumAdvanceWinRate) {
+            ++successfulEvaluations;
+          } else {
+            successfulEvaluations = 0;
+          }
+          if (successfulEvaluations >= 2) {
+            ++curriculumStage;
+            successfulEvaluations = 0;
+            environmentConfig = MakeEnvironmentConfig(
+                config, curriculumStage, config.environmentCount,
+                config.seed + iteration * 0x9e3779b97f4a7c15ULL, true);
+            environments = snake::env::VectorEnvironment(environmentConfig);
+            gameConfigs = CurrentGameConfigs(environments);
+            for (std::size_t index = 0; index < gameConfigs.size(); ++index) {
+              initialReachable[index] =
+                  InitialReachableCells(gameConfigs[index]);
+              simulator.reset(index, gameConfigs[index]);
+            }
+            updateProgress([&](Progress& value) {
+              value.curriculumStage = curriculumStage;
+              value.message = "Curriculum advanced; Metal games reset";
+            });
+          }
+        }
+        shouldCheckpoint = shouldCheckpoint || improvedEvaluation;
+      }
+
+      FlushEpisodeLog(episodeLog);
+      if (shouldCheckpoint) {
+        ResumeState checkpointState{
+            iteration,
+            environmentSteps,
+            completedEpisodes,
+            rng.state(),
+            curriculumStage,
+            successfulEvaluations,
+            bestFillShare,
+        };
+        checkpointState.policyRandomStates = simulator.policyRandomStates();
+        const fs::path checkpointPath =
+            paths.checkpointDirectory /
+            ("checkpoint-" + std::to_string(iteration) + ".metal");
+        SaveMetalCheckpoint(checkpointPath, paths.modelRoot,
+                            paths.checkpointDirectory, trainingGraph,
+                            checkpointState, true);
+      }
+
+      Progress snapshot;
+      {
+        std::lock_guard lock(mutex);
+        snapshot = progress;
+      }
+      AppendMetrics(paths.metricsFile, snapshot, currentLearningRate);
+      if (shouldStop()) {
+        break;
+      }
+    }
+
+    if (iteration > resume.iteration) {
+      ResumeState finalState{
+          iteration,
+          environmentSteps,
+          completedEpisodes,
+          rng.state(),
+          curriculumStage,
+          successfulEvaluations,
+          bestFillShare,
+      };
+      finalState.policyRandomStates = simulator.policyRandomStates();
+      const fs::path checkpointPath =
+          paths.checkpointDirectory /
+          ("checkpoint-" + std::to_string(iteration) + "-final.metal");
+      SaveMetalCheckpoint(checkpointPath, paths.modelRoot,
+                          paths.checkpointDirectory, trainingGraph,
+                          finalState, true);
+    }
+  }
+#endif
+
   void execute(const TrainingConfig& config) {
+#if defined(__APPLE__)
+    if (config.device == Device::Metal) {
+      executeMetal(config);
+      return;
+    }
+#endif
     const auto startedAt = std::chrono::steady_clock::now();
     DeviceChoice device = ChooseDevice(config.device);
     torch::set_num_threads(config.cpuThreads);

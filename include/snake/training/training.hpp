@@ -18,6 +18,7 @@ enum class Device {
   CPU,
   CUDA,
   MPS,
+  Metal,
 };
 
 struct TrainingConfig {

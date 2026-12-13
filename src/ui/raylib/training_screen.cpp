@@ -60,7 +60,7 @@ constexpr std::array<const char*, kPpoSettingsCount> kPpoLabels{
 constexpr std::array<const char*, kRunSettingsCount> kRunDescriptions{
     "Groups this training run's checkpoints and CSV logs under one model name.",
     "Continues from the latest saved checkpoint, including optimizer state.",
-    "Selects CPU, CUDA, or Apple MPS for neural-network operations.",
+    "Select CPU, CUDA, MPS, or the experimental GPU-resident Metal backend.",
     "Independent game environments collected together in one PPO rollout.",
     "CPU threads used by LibTorch; more threads can also increase contention.",
     "Steps collected per environment before each PPO update.",
@@ -186,6 +186,8 @@ const char* DeviceLabel(snake::training::Device device) {
       return "CUDA";
     case snake::training::Device::MPS:
       return "MPS";
+    case snake::training::Device::Metal:
+      return "METAL";
   }
   return "INVALID";
 }
@@ -257,12 +259,22 @@ void AdjustRunSetting(snake::training::TrainingConfig& config, int row,
       config.resumeLatest = direction > 0;
       break;
     case 2: {
+#if defined(__APPLE__)
+      constexpr std::array<snake::training::Device, 5> devices{
+          snake::training::Device::Auto,
+          snake::training::Device::CPU,
+          snake::training::Device::CUDA,
+          snake::training::Device::MPS,
+          snake::training::Device::Metal,
+      };
+#else
       constexpr std::array<snake::training::Device, 4> devices{
           snake::training::Device::Auto,
           snake::training::Device::CPU,
           snake::training::Device::CUDA,
           snake::training::Device::MPS,
       };
+#endif
       auto current =
           std::find(devices.begin(), devices.end(), config.device);
       int index = current == devices.end()
