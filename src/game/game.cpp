@@ -452,12 +452,12 @@ void Game::removeFreeCell(Position position) {
 }
 
 bool Game::spawnFood() {
-  if (reachableFreeCells_.empty()) {
+  if (freeCells_.empty()) {
     return false;
   }
-  // reachableFreeCells_ contains board indices from the latest flood fill.
-  const std::size_t reachableIndex = randomIndex(reachableFreeCells_.size());
-  const std::size_t cellIndex = reachableFreeCells_[reachableIndex];
+  // freeCells_ contains board indices of all free cells.
+  const std::size_t freeIndex = randomIndex(freeCells_.size());
+  const std::size_t cellIndex = freeCells_[freeIndex];
   const int x = static_cast<int>(cellIndex % static_cast<std::size_t>(config_.width));
   const int y = static_cast<int>(cellIndex / static_cast<std::size_t>(config_.width));
   state_.food = Position{x, y};

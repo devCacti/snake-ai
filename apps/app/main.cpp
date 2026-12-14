@@ -10,6 +10,7 @@
 #include "settings_screen.hpp"
 #include "training_screen.hpp"
 #include "watch_screen.hpp"
+#include "watch_settings_screen.hpp"
 
 #include "snake/game/game.hpp"
 #include "snake/game/map_generator.hpp"
@@ -30,7 +31,13 @@ int main() {
   snake::ui::TrainingSettingsScreen trainingSettingsScreen;
   snake::ui::TrainingProgressScreen trainingProgressScreen;
   snake::ui::WatchScreen watchScreen;
+  snake::ui::WatchSettingsScreen watchSettingsScreen;
   snake::ui::AiGameScreen aiGameScreen;
+  snake::ui::WatchSettings watchSettings;
+  snake::training::ModelRunInfo selectedWatchRun;
+  snake::training::CheckpointKind selectedWatchCheckpoint =
+      snake::training::CheckpointKind::Best;
+  std::string watchSetupError;
   snake::training::TrainingConfig trainingConfig;
   snake::training::TrainingSession trainingSession;
   std::string trainingSetupError;
@@ -48,6 +55,7 @@ int main() {
     TrainingSettings,
     TrainingProgress,
     WatchAI,
+    WatchSettings,
     AiGame,
   };
   // One app loop owns navigation and switches which screen is drawn/updated.
@@ -224,13 +232,31 @@ int main() {
           screen = Screen::Menu;
         } else if (action.kind ==
                    snake::ui::WatchScreenActionKind::WatchCheckpoint) {
+          selectedWatchRun = action.run;
+          selectedWatchCheckpoint = action.checkpoint;
+          watchSettingsScreen.configure(selectedWatchRun,
+                                        selectedWatchCheckpoint,
+                                        action.stepsPerSecond);
+          watchSettingsScreen.applyRunDefaults(watchSettings);
+          watchSetupError.clear();
+          screen = Screen::WatchSettings;
+        }
+      } else if (screen == Screen::WatchSettings) {
+        const snake::ui::WatchSettingsAction action =
+            watchSettingsScreen.Update(watchSettings);
+        if (action == snake::ui::WatchSettingsAction::Back) {
+          watchSetupError.clear();
+          screen = Screen::WatchAI;
+        } else if (action == snake::ui::WatchSettingsAction::Start) {
           std::string error;
-          if (aiGameScreen.start(action.run, action.checkpoint,
-                                 action.stepsPerSecond, error)) {
-            viewerReturnScreen = Screen::WatchAI;
+          if (aiGameScreen.start(selectedWatchRun, selectedWatchCheckpoint,
+                                 watchSettings.stepsPerSecond, error,
+                                 watchSettings)) {
+            watchSetupError.clear();
+            viewerReturnScreen = Screen::WatchSettings;
             screen = Screen::AiGame;
           } else {
-            watchScreen.setError(std::move(error));
+            watchSetupError = std::move(error);
           }
         }
       } else if (screen == Screen::AiGame) {
@@ -303,6 +329,8 @@ int main() {
       trainingProgressScreen.Draw(trainingConfig, progress);
     } else if (screen == Screen::WatchAI) {
       watchScreen.Draw();
+    } else if (screen == Screen::WatchSettings) {
+      watchSettingsScreen.Draw(watchSettings, watchSetupError);
     } else if (screen == Screen::AiGame) {
       aiGameScreen.Draw();
     } else if (screen == Screen::Preview) {

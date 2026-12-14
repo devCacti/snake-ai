@@ -56,6 +56,7 @@ add_executable(snake_app
   src/ui/raylib/settings_screen.cpp
   src/ui/raylib/training_screen.cpp
   src/ui/raylib/watch_screen.cpp
+  src/ui/raylib/watch_settings_screen.cpp
   src/ui/raylib/ai_game_screen.cpp
 )
 
